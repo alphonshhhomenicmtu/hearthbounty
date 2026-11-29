@@ -3,7 +3,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { GnoRpcClient } from "./rpc.js";
-import { DEFAULT_V1_REALM_ADDRESS, HearthConfig, HearthToolbox, VALID_CATEGORIES } from "./tools.js";
+import {
+  DEFAULT_CORE_PKG_PATH,
+  DEFAULT_GUILD_REALM_PATH,
+  DEFAULT_V1_REALM_ADDRESS,
+  HearthConfig,
+  HearthToolbox,
+  VALID_CATEGORIES,
+} from "./tools.js";
 
 export function loadConfigFromEnv(): HearthConfig {
   const rpcUrl = process.env.HEARTH_RPC_URL ?? "https://rpc.onyx.testnets.gno.land:443";
@@ -13,7 +20,9 @@ export function loadConfigFromEnv(): HearthConfig {
     "gno.land/r/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthbounty/v1";
   const gnowebBaseUrl = process.env.HEARTH_GNOWEB_URL ?? "https://onyx.testnets.gno.land";
   const escrowRealmAddress = process.env.HEARTH_ESCROW_ADDRESS ?? DEFAULT_V1_REALM_ADDRESS;
-  return { rpcUrl, chainId, realmPath, gnowebBaseUrl, escrowRealmAddress };
+  const guildRealmPath = process.env.HEARTH_GUILD_PATH ?? DEFAULT_GUILD_REALM_PATH;
+  const corePkgPath = process.env.HEARTH_CORE_PATH ?? DEFAULT_CORE_PKG_PATH;
+  return { rpcUrl, chainId, realmPath, gnowebBaseUrl, escrowRealmAddress, guildRealmPath, corePkgPath };
 }
 
 export function createHearthMcpServer(config: HearthConfig = loadConfigFromEnv()): McpServer {
@@ -156,6 +165,38 @@ export function createHearthMcpServer(config: HearthConfig = loadConfigFromEnv()
       keyName: z.string().optional(),
     },
     async (args) => okJson(await toolbox.prepareExpireDispute(args)),
+  );
+
+  server.tool(
+    "hearth_guild_passport",
+    "Query companion consumer realm hearthguild/v0 ExportPassportJSON combining live hearthbounty/v1 reputation with peer skill endorsements.",
+    {
+      address: z.string().min(4).describe("Builder or AI agent Gno bech32 address (g1...)"),
+    },
+    async ({ address }) => okJson(await toolbox.getGuildPassport(address)),
+  );
+
+  server.tool(
+    "hearth_check_eligibility",
+    "Evaluate DAO/grant eligibility on hearthguild/v0 CheckEligibility(builder, minSettled, minEarnedUgnot) against live upstream track record.",
+    {
+      address: z.string().min(4).describe("Builder or AI agent Gno bech32 address (g1...)"),
+      minSettled: z.number().int().nonnegative().optional().describe("Minimum settled bounties required (default 1)"),
+      minEarnedUgnot: z.number().int().nonnegative().optional().describe("Minimum earned wugnot required (default 0)"),
+    },
+    async (args) => okJson(await toolbox.checkEligibility(args)),
+  );
+
+  server.tool(
+    "hearth_prepare_endorse",
+    "Verify upstream hearthbounty/v1 profile and prepare a testnet-safe hearthguild/v0 EndorseBuilder peer attestation transaction.",
+    {
+      builder: z.string().min(16).describe("Target builder or AI agent Gno address (g1...)"),
+      skillTag: z.string().min(2).max(32).describe("Short skill tag (e.g. avl, audit, mcp, escrow)"),
+      note: z.string().min(6).max(240).describe("Verification note citing settled bounty work"),
+      keyName: z.string().optional(),
+    },
+    async (args) => okJson(await toolbox.prepareEndorse(args)),
   );
 
   return server;

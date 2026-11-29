@@ -37,6 +37,26 @@ async function run() {
       console.log(out.markdown);
       return;
     }
+    case "passport": {
+      const addr = rest[0] ?? "";
+      console.log(JSON.stringify(await tools.getGuildPassport(addr), null, 2));
+      return;
+    }
+    case "eligibility": {
+      const addr = rest[0] ?? "";
+      const minSettled = rest[1] ? Number(rest[1]) : 1;
+      const minEarnedUgnot = rest[2] ? Number(rest[2]) : 0;
+      console.log(JSON.stringify(await tools.checkEligibility({ address: addr, minSettled, minEarnedUgnot }), null, 2));
+      return;
+    }
+    case "verify-onyx": {
+      const report = await tools.verifyOnyxHealth();
+      console.log(JSON.stringify(report, null, 2));
+      if (!report.verified) {
+        process.exitCode = 1;
+      }
+      return;
+    }
     case "agent-demo": {
       console.log("=== HearthBounty Autonomous Agent Discovery Demo ===");
       const status = await tools.chainStatus();
@@ -65,6 +85,17 @@ async function run() {
           `  #${p.rank} ${p.handle} [${p.tier}${p.is_agent ? " · AI Agent" : ""}] — ${p.earned_formatted} (${p.settled_count} settled)`,
         );
       }
+      if (lb.leaderboard.length > 0) {
+        const topAddr = lb.leaderboard[0].address;
+        try {
+          const gate = await tools.checkEligibility({ address: topAddr, minSettled: 1, minEarnedUgnot: 1_000_000 });
+          console.log(
+            `HearthGuild Passport (${lb.leaderboard[0].handle}): eligible=${gate.eligible} · endorsements=${gate.passport.endorsement_count ?? 0}`,
+          );
+        } catch {
+          // Optional consumer check when running against minimal local setups
+        }
+      }
       return;
     }
     default: {
@@ -76,15 +107,19 @@ async function run() {
           "  HEARTH_RPC_URL    (default: https://rpc.onyx.testnets.gno.land:443)",
           "  HEARTH_CHAIN_ID   (default: onyx-1)",
           "  HEARTH_REALM_PATH (default: gno.land/r/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthbounty/v1)",
+          "  HEARTH_GUILD_PATH (default: gno.land/r/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthguild/v0)",
           "  HEARTH_GNOWEB_URL (default: https://onyx.testnets.gno.land)",
           "",
           "Commands:",
-          "  status                 Show node health and global escrow stats",
-          "  list [status] [cat]    List bounties as structured JSON",
-          "  get <id>               Fetch full bounty state JSON",
-          "  leaderboard [limit]    Fetch ranked builders and AI agents",
-          "  render [subpath]       Fetch raw gnoweb Markdown from Render()",
-          "  agent-demo             Run autonomous bounty discovery & claim preparation demo",
+          "  status                              Show node health and global escrow stats",
+          "  list [status] [cat]                 List bounties as structured JSON",
+          "  get <id>                            Fetch full bounty state JSON",
+          "  leaderboard [limit]                 Fetch ranked builders and AI agents",
+          "  render [subpath]                    Fetch raw gnoweb Markdown from Render()",
+          "  passport <g1addr>                   Fetch live hearthguild/v0 passport JSON",
+          "  eligibility <g1addr> [minS] [minE]  Check DAO/grant eligibility on hearthguild/v0",
+          "  verify-onyx                         Verify all 3 Onyx modules LIVE & exact escrow conservation",
+          "  agent-demo                          Run autonomous bounty discovery & claim preparation demo",
         ].join("\n"),
       );
     }

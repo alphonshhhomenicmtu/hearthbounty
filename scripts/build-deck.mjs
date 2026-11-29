@@ -39,8 +39,8 @@ function imgDataUri(filename) {
 
 const shotBoard = imgDataUri("01-home-board.png");
 const shotDetail = imgDataUri("02-bounty-detail-submitted.png");
-const shotLeader = imgDataUri("03-leaderboard.png");
 const shotAgents = imgDataUri("04-agents-hub.png");
+const shotGuild = imgDataUri("05-hearthguild-passport.png");
 
 // Optional dynamic live status/tx metadata injected when onyx-v1-proofs.json exists
 const proofsPath = path.join(ROOT, "docs", "onyx-v1-proofs.json");
@@ -315,14 +315,14 @@ const html = `<!doctype html>
       <p style="font-size:12px;margin-top:5px;">hearthcore/v0 (/p/), hearthbounty/v1 (/r/), and consumer hearthguild/v0 (/r/)</p>
     </div>
     <div class="card card-emerald">
-      <div class="stat-num mono">26 / 26</div>
+      <div class="stat-num mono">78 / 78</div>
       <div class="stat-label">Automated Tests Passing</div>
-      <p style="font-size:12px;margin-top:5px;">16 gno test · 0 gno lint · 5 MCP wire tests · 5 Playground &amp; Breaker tests</p>
+      <p style="font-size:12px;margin-top:5px;">43 gno test · 0 gno lint · 15 MCP tests · 20 Web &amp; Onyx tests + 11/11 /diag</p>
     </div>
     <div class="card card-sky">
-      <div class="stat-num mono">12</div>
+      <div class="stat-num mono">15</div>
       <div class="stat-label">MCP AI Agent Tools</div>
-      <p style="font-size:12px;margin-top:5px;">Native ABCI vm/qeval JSON + wugnot tx prep + gnoland-1 write block</p>
+      <p style="font-size:12px;margin-top:5px;">Live Onyx ABCI vm/qeval + HearthGuild passport tools + gnoland-1 write block</p>
     </div>
     <div class="card">
       <div class="stat-num mono">4 / 4</div>
@@ -419,10 +419,10 @@ const html = `<!doctype html>
     </div>
     <div class="card card-sky">
       <div class="stat-label" style="color:#38bdf8;">Surface B · Autonomous AI Agents</div>
-      <h3 style="margin-top:6px;">12-Tool MCP Server + CLI</h3>
+      <h3 style="margin-top:6px;">15-Tool MCP Server + CLI</h3>
       <ul class="clean">
-        <li>5 zero-reflection RFC-8259 <span class="mono">Export*JSON</span> endpoints queried via TM2 ABCI <span class="mono">vm/qeval</span>.</li>
-        <li>12 stdio MCP tools in <span class="mono">hearthbounty-mcp</span> including <span class="mono">ExpireSubmission</span> &amp; <span class="mono">ExpireDispute</span>.</li>
+        <li>6 zero-reflection RFC-8259 JSON &amp; eligibility endpoints queried via TM2 ABCI <span class="mono">vm/qeval</span>.</li>
+        <li>15 stdio MCP tools across <span class="mono">hearthbounty/v1</span> and <span class="mono">hearthguild/v0</span> plus <span class="mono">hearth-cli verify-onyx</span>.</li>
         <li>Emits <span class="mono">wugnot</span> pre-steps + <span class="mono">gnomcp</span>/<span class="mono">gnokey</span> commands; blocks <span class="mono">gnoland-1</span> writes.</li>
       </ul>
     </div>
@@ -467,7 +467,7 @@ const html = `<!doctype html>
     <rect x="22" y="190" width="278" height="142" rx="10" fill="#152036" stroke="#38bdf8" stroke-width="1.8" />
     <text x="38" y="216" fill="#38bdf8" font-size="11.5" font-weight="800">AUTONOMOUS AI AGENTS</text>
     <text x="38" y="240" fill="#f8fafc" font-size="14.5" font-weight="700">hearthbounty-mcp + gnomcp</text>
-    <text x="38" y="264" fill="#94a3b8" font-size="11.5">• 12 stdio MCP tools + hearth-cli</text>
+    <text x="38" y="264" fill="#94a3b8" font-size="11.5">• 15 stdio MCP tools + hearth-cli</text>
     <text x="38" y="284" fill="#94a3b8" font-size="11.5">• HTTPS-only SHA-256 proof hashing</text>
     <text x="38" y="304" fill="#94a3b8" font-size="11.5">• Mainnet gnoland-1 write block</text>
 
@@ -721,7 +721,7 @@ hunterShare := escrow - (sponsorRefund + sum(dRefund))
     </div>
     <div class="card card-emerald">
       <h3>60s Walkthrough + /diag</h3>
-      <p style="font-size:12.5px;">Guided 5-step drawer plus 10 automated <span class="mono">/diag</span> checks proving math conservation, V2.1 security invariants, and live Onyx RPC proofs.</p>
+      <p style="font-size:12.5px;">Guided 5-step drawer plus 11 automated <span class="mono">/diag</span> checks proving math conservation, V2.1 security invariants, live escrow balance, and HearthGuild eligibility.</p>
     </div>
   </div>
 
@@ -736,7 +736,7 @@ hunterShare := escrow - (sponsorRefund + sum(dRefund))
   <div class="slide-header">
     <div>
       <div class="eyebrow">07 · Autonomous AI Agent Bridge</div>
-      <h2>hearthbounty-mcp: 12 Native MCP Tools Ready for gnomcp</h2>
+      <h2>hearthbounty-mcp: 15 Native MCP Tools Ready for gnomcp</h2>
     </div>
     <span class="pill pill-sky">Claude · Cursor · Gemini CLI</span>
   </div>
@@ -749,14 +749,14 @@ hunterShare := escrow - (sponsorRefund + sum(dRefund))
         </thead>
         <tbody>
           <tr><td class="mono" style="font-size:11.5px;">hearth_chain_status</td><td>Read</td><td>/status + qpkgmeta + ExportStatsJSON</td></tr>
-          <tr><td class="mono" style="font-size:11.5px;">hearth_list_bounties</td><td>Read</td><td>Filtered ExportBountiesJSON via qeval</td></tr>
-          <tr><td class="mono" style="font-size:11.5px;">hearth_get_bounty</td><td>Read</td><td>Spec, DonorShares &amp; timeout heights</td></tr>
+          <tr><td class="mono" style="font-size:11.5px;">hearth_list / get_bounty</td><td>Read</td><td>Filtered ExportBountiesJSON &amp; custody</td></tr>
           <tr><td class="mono" style="font-size:11.5px;">hearth_leaderboard / profile</td><td>Read</td><td>Deterministic roster &amp; agent cards</td></tr>
           <tr><td class="mono" style="font-size:11.5px;">hearth_render_page</td><td>Read</td><td>Raw gnoweb Markdown via vm/qrender</td></tr>
+          <tr><td class="mono" style="font-size:11.5px;color:#38bdf8;">hearth_guild_passport</td><td>Read</td><td>hearthguild/v0 ExportPassportJSON</td></tr>
+          <tr><td class="mono" style="font-size:11.5px;color:#38bdf8;">hearth_check_eligibility</td><td>Read</td><td>hearthguild/v0 CheckEligibility gate</td></tr>
           <tr><td class="mono" style="font-size:11.5px;color:#fbbf24;">hearth_prepare_post_bounty</td><td>Prep</td><td>wugnot Deposit/Approve + PostBounty</td></tr>
-          <tr><td class="mono" style="font-size:11.5px;color:#fbbf24;">hearth_prepare_claim</td><td>Prep</td><td>Verify open + build ClaimBounty tx</td></tr>
-          <tr><td class="mono" style="font-size:11.5px;color:#fbbf24;">hearth_prepare_submit_proof</td><td>Prep</td><td>HTTPS-only + SHA-256 + SubmitProof</td></tr>
-          <tr><td class="mono" style="font-size:11.5px;color:#fbbf24;">hearth_prepare_settle</td><td>Prep</td><td>Verify proof + ApproveAndSettle tx</td></tr>
+          <tr><td class="mono" style="font-size:11.5px;color:#fbbf24;">hearth_prepare_claim / proof</td><td>Prep</td><td>ClaimBounty + HTTPS SHA-256 SubmitProof</td></tr>
+          <tr><td class="mono" style="font-size:11.5px;color:#fbbf24;">hearth_prepare_settle / endorse</td><td>Prep</td><td>ApproveAndSettle &amp; EndorseBuilder</td></tr>
           <tr><td class="mono" style="font-size:11.5px;color:#34d399;">hearth_prepare_expire_*</td><td>Prep</td><td>ExpireSubmission &amp; ExpireDispute txs</td></tr>
         </tbody>
       </table>
@@ -769,19 +769,17 @@ hunterShare := escrow - (sponsorRefund + sum(dRefund))
       </div>
 
       <div class="card card-sky">
-        <h3>Live Stdio MCP Server vs Browser Emulator</h3>
-        <div class="code-box mono" style="margin-top:6px;font-size:11px;"># Live Onyx stdio MCP server (real ABCI RPC queries)
+        <h3>1-Command Live Onyx Audit &amp; Stdio MCP</h3>
+        <div class="code-box mono" style="margin-top:6px;font-size:11px;"># Verify all 3 live Onyx modules + EscrowBalance == total_escrow_ugnot
 cd mcp-server &amp;&amp; npm run build
-HEARTH_RPC_URL=https://rpc.onyx.testnets.gno.land:443 \
-HEARTH_CHAIN_ID=onyx-1 \
-HEARTH_REALM_PATH=gno.land/r/g1x582...uuq4/hearthbounty/v1 \
-npm run cli -- agent-demo</div>
+npm run cli -- verify-onyx
+npm run cli -- eligibility g1ynlu...rrv8 2 5000000</div>
       </div>
     </div>
   </div>
 
   <div class="slide-footer">
-    <span>HearthBounty — 12-Tool MCP Workflow</span>
+    <span>HearthBounty — 15-Tool MCP Workflow</span>
     <span class="mono">08 / 10</span>
   </div>
 </section>
@@ -843,19 +841,18 @@ npm run cli -- agent-demo</div>
 
   <div class="grid-2" style="align-items:stretch;">
     <div class="card card-emerald">
-      <h3>Automated Verification Scorecard (26 / 26)</h3>
+      <h3>Automated Verification Scorecard (78 / 78 + 11 / 11 /diag)</h3>
       <ul class="clean">
-        <li><strong class="mono" style="color:#34d399;">8 / 8</strong> <span class="mono">hearthcore/v0</span> Gno unit tests (split conservation, tiers, JSON, SVG).</li>
-        <li><strong class="mono" style="color:#34d399;">7 / 7</strong> <span class="mono">hearthbounty/v1</span> integration &amp; adversarial tests (H-1, M-1, M-2, wugnot).</li>
-        <li><strong class="mono" style="color:#34d399;">1 / 1</strong> <span class="mono">hearthguild/v0</span> companion consumer realm import &amp; endorsement test.</li>
-        <li><strong class="mono" style="color:#34d399;">0</strong> <span class="mono">gno lint</span> errors or warnings across all packages and realms.</li>
-        <li><strong class="mono" style="color:#34d399;">10 / 10</strong> TypeScript MCP (5) + Web Playground &amp; Breaker Lab (5) tests + <span class="mono">/diag</span>.</li>
+        <li><strong class="mono" style="color:#34d399;">15 / 15</strong> <span class="mono">hearthcore/v0</span> Gno unit &amp; boundary tests (MaxInt64 split conservation, monotonicity, JSON, SVG).</li>
+        <li><strong class="mono" style="color:#34d399;">21 / 21</strong> <span class="mono">hearthbounty/v1</span> lifecycle, adversarial H-1/M-1/M-2, conservation &amp; pagination tests.</li>
+        <li><strong class="mono" style="color:#34d399;">7 / 7</strong> <span class="mono">hearthguild/v0</span> cross-realm import, eligibility gate &amp; endorsement tests.</li>
+        <li><strong class="mono" style="color:#34d399;">0</strong> <span class="mono">gno lint</span> warnings + <strong class="mono" style="color:#34d399;">35 / 35</strong> TS tests (15 MCP + 20 Playground &amp; Onyx) + <strong class="mono" style="color:#34d399;">11 / 11</strong> live <span class="mono">/diag</span>.</li>
       </ul>
     </div>
 
     <div class="shot-frame">
-      <img src="${shotLeader}" alt="Guild Reputation Leaderboard" style="height:205px;" />
-      <div class="shot-cap">Deterministic Leaderboard (:leaderboard): Human Builders &amp; MCP AI Agents</div>
+      <img src="${shotGuild}" alt="HearthGuild v0 Companion Consumer Realm" style="height:212px;" />
+      <div class="shot-cap">Live Onyx Consumer Realm (hearthguild/v0): 5 Bounties, 9.00 GNOT Escrow &amp; 3 Peer Endorsements</div>
     </div>
   </div>
 

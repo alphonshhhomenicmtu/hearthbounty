@@ -9,12 +9,15 @@ import {
   DEPLOYER_NAMESPACE,
   GUILD_PKG_PATH,
   LEGACY_V0_PKG_PATH,
+  REALM_ESCROW_ADDRESS,
   REALM_PKG_PATH,
 } from "./engine.js";
 
 export const ONYX_RPC_URL = "https://rpc.onyx.testnets.gno.land:443";
 export const ONYX_GNOWEB_URL = "https://onyx.testnets.gno.land";
 export const ONYX_CHAIN_ID = "onyx-1";
+export const ONYX_AGENT_ADDR = "g1ynlurnj04nwdk9g9e5tgn2t7c2v3v2zra7rrv8";
+export const ONYX_BUILDER_ADDR = "g1t6eg5h2mr32n3qgc2m4qp7w8cm0qr44nfzw43m";
 
 export interface DeploymentArtifactSpec {
   id: "core" | "v1" | "guild" | "v0_legacy";
@@ -181,6 +184,118 @@ export const ONYX_SEEDED_TXS: SeededTxSpec[] = [
     txHashHex: "0x0A08B7CCFB78C527F71F7EFD04B1F64E7991A55218CC177CED4BB911CEBBE0D9",
     txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x0A08B7CCFB78C527F71F7EFD04B1F64E7991A55218CC177CED4BB911CEBBE0D9`,
   },
+  {
+    label: "13. Fund third builder account (ironforge-onyx, 8.00 GNOT)",
+    func: "bank.Send",
+    blockHeight: 1_493_864,
+    txHashHex: "0xA3D697933AB280A85C91E62D166B3DC33BCE3E73767A46D82D167D905DD0F522",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0xA3D697933AB280A85C91E62D166B3DC33BCE3E73767A46D82D167D905DD0F522`,
+  },
+  {
+    label: "14. Register human builder profile (ironforge-onyx)",
+    func: "RegisterProfile",
+    blockHeight: 1_493_866,
+    txHashHex: "0x8E69E504E1E24C1DDBE10AC4A526E085DB744D674108953920C9AF053720FE8B",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x8E69E504E1E24C1DDBE10AC4A526E085DB744D674108953920C9AF053720FE8B`,
+  },
+  {
+    label: "15. Wrap 2.00 GNOT into Genesis wugnot (ironforge-onyx)",
+    func: "wugnot.Deposit",
+    blockHeight: 1_493_894,
+    txHashHex: "0x04D26DF34DDB862B193B9FBE4BF4FAD63B6E9941D6C119895DD3157B65A03B2C",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x04D26DF34DDB862B193B9FBE4BF4FAD63B6E9941D6C119895DD3157B65A03B2C`,
+  },
+  {
+    label: "16. Approve hearthbounty/v1 spender (2.00 wugnot, ironforge-onyx)",
+    func: "wugnot.Approve",
+    blockHeight: 1_493_896,
+    txHashHex: "0x7D7EDA6FA4F593048089A8A05C803643BA96551281DC8B624CBAF88A0E2A28E5",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x7D7EDA6FA4F593048089A8A05C803643BA96551281DC8B624CBAF88A0E2A28E5`,
+  },
+  {
+    label: "17. Third-party TopUpBounty #3 (+1.50 GNOT -> 4.00 GNOT, H-1 DonorShares)",
+    func: "TopUpBounty",
+    blockHeight: 1_493_898,
+    txHashHex: "0x0EA1D2919837346742BBBAA8B6F82FA31F86C7C9CA01F1F6870E61F5DC384C27",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x0EA1D2919837346742BBBAA8B6F82FA31F86C7C9CA01F1F6870E61F5DC384C27`,
+  },
+  {
+    label: "18. Permissionless ExpireSubmission #2 (3.50 GNOT auto-settle -> Journeyman)",
+    func: "ExpireSubmission",
+    blockHeight: 1_493_900,
+    txHashHex: "0x756B6E0395D349725CEFE81011B93BEA9C7461A4CF74A322201BD847A49A7840",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x756B6E0395D349725CEFE81011B93BEA9C7461A4CF74A322201BD847A49A7840`,
+  },
+  {
+    label: "19. Wrap +5.00 GNOT into Genesis wugnot (tavern-keeper)",
+    func: "wugnot.Deposit",
+    blockHeight: 1_493_903,
+    txHashHex: "0x5B4CC6F8B1C9C756970EC283BC0763441F0BC8AFC08CF9BB5D4F0D92CA77BF09",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x5B4CC6F8B1C9C756970EC283BC0763441F0BC8AFC08CF9BB5D4F0D92CA77BF09`,
+  },
+  {
+    label: "20. Approve hearthbounty/v1 spender (5.00 wugnot, tavern-keeper)",
+    func: "wugnot.Approve",
+    blockHeight: 1_493_905,
+    txHashHex: "0x5E527439DD22390696F52FB4947A46173847BB3A76BF000A6B5A857BF8122E6F",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x5E527439DD22390696F52FB4947A46173847BB3A76BF000A6B5A857BF8122E6F`,
+  },
+  {
+    label: "21. Post Bounty #4 (3.00 GNOT · Tooling track)",
+    func: "PostBounty",
+    blockHeight: 1_493_907,
+    txHashHex: "0xDCA2D4F886DE27B3D48663B5A8AA50B94235C1D3BA68A38D347F1EFCC38F5030",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0xDCA2D4F886DE27B3D48663B5A8AA50B94235C1D3BA68A38D347F1EFCC38F5030`,
+  },
+  {
+    label: "22. Claim Bounty #4 (ironforge-onyx)",
+    func: "ClaimBounty",
+    blockHeight: 1_493_908,
+    txHashHex: "0x59E1F78621C6798BECC948505AEC64F54689AF871907A8F7A5DCBCB2723F6F4D",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x59E1F78621C6798BECC948505AEC64F54689AF871907A8F7A5DCBCB2723F6F4D`,
+  },
+  {
+    label: "23. Submit HTTPS + SHA-256 Proof #4 (ironforge-onyx, Submitted)",
+    func: "SubmitProof",
+    blockHeight: 1_493_910,
+    txHashHex: "0xBB30B27DB4838981DD531C6A83229CCABE759373AC819B5DD329B12736AE46BB",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0xBB30B27DB4838981DD531C6A83229CCABE759373AC819B5DD329B12736AE46BB`,
+  },
+  {
+    label: "24. Post Bounty #5 (2.00 GNOT · Docs & Guides track)",
+    func: "PostBounty",
+    blockHeight: 1_493_913,
+    txHashHex: "0x012756F9BC0B17BC18534584501FBA7969ADC585D216ABF7BFEA3724E3897A9A",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x012756F9BC0B17BC18534584501FBA7969ADC585D216ABF7BFEA3724E3897A9A`,
+  },
+  {
+    label: "25. Claim Bounty #5 (anvil-onyx-agent, Claimed)",
+    func: "ClaimBounty",
+    blockHeight: 1_493_915,
+    txHashHex: "0x1102BAEBF9FA757FE5970352F5DE033CA53FA7FE3D80934CA5BE16AAC0945882",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x1102BAEBF9FA757FE5970352F5DE033CA53FA7FE3D80934CA5BE16AAC0945882`,
+  },
+  {
+    label: "26. Peer Endorse anvil-onyx-agent (hearthguild/v0 · avl)",
+    func: "hearthguild.EndorseBuilder",
+    blockHeight: 1_493_917,
+    txHashHex: "0xB512DA9903AF24D79A1CDD55FE0AEF9B9CAD282EE49E3658BE3FA0953A413DC5",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0xB512DA9903AF24D79A1CDD55FE0AEF9B9CAD282EE49E3658BE3FA0953A413DC5`,
+  },
+  {
+    label: "27. Peer Endorse anvil-onyx-agent (hearthguild/v0 · audit)",
+    func: "hearthguild.EndorseBuilder",
+    blockHeight: 1_493_919,
+    txHashHex: "0x0A0609180CAD368E274C44151A41EA31B617A4A8E5D4438A7DA3820FE640FF31",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0x0A0609180CAD368E274C44151A41EA31B617A4A8E5D4438A7DA3820FE640FF31`,
+  },
+  {
+    label: "28. Peer Endorse ironforge-onyx (hearthguild/v0 · escrow)",
+    func: "hearthguild.EndorseBuilder",
+    blockHeight: 1_493_921,
+    txHashHex: "0xF51037DB4B9A7E70082735E280DB6AB03CF9A13C8EE40DD19D133E6620798995",
+    txRpcUrl: `${ONYX_RPC_URL}/tx?hash=0xF51037DB4B9A7E70082735E280DB6AB03CF9A13C8EE40DD19D133E6620798995`,
+  },
 ];
 
 export interface LivePkgMeta {
@@ -219,6 +334,10 @@ export interface OnyxSnapshot {
   txs: Record<DeploymentArtifactSpec["id"], LiveTxProof>;
   liveV1Stats?: Record<string, unknown> | null;
   liveV1Bounties?: Record<string, unknown> | null;
+  liveV1Leaderboard?: Record<string, unknown> | null;
+  liveRealmEscrowBalance?: number | null;
+  liveAgentPassport?: Record<string, unknown> | null;
+  liveAgentEligible?: boolean | null;
   liveGuildRenderPreview?: string | null;
 }
 
@@ -393,12 +512,78 @@ async function queryTxProof(
   }
 }
 
-function decodeQEvalString(raw: string): string {
+export function decodeQEvalString(raw: string): string {
   const trimmed = raw.trim();
   const m = trimmed.match(/^\(("[\s\S]*")\s+string\)$/);
   if (m) return JSON.parse(m[1]) as string;
   if (trimmed.startsWith('"') && trimmed.endsWith('"')) return JSON.parse(trimmed) as string;
   throw new Error("Unexpected vm/qeval tuple");
+}
+
+export function decodeQEvalBool(raw: string): boolean {
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^\((true|false)\s+bool\)$/);
+  if (m) return m[1] === "true";
+  if (trimmed === "true" || trimmed === "false") return trimmed === "true";
+  throw new Error("Unexpected vm/qeval bool tuple");
+}
+
+export function decodeQEvalInt(raw: string): number {
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^\((-?\d+)\s+(?:int|int64|uint64|int32|uint32)\)$/);
+  if (m) return Number(m[1]);
+  if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
+  throw new Error("Unexpected vm/qeval int tuple");
+}
+
+export async function queryLiveEvalJSON<T = Record<string, unknown>>(
+  pkgPath: string,
+  expr: string,
+  rpcUrl = ONYX_RPC_URL,
+  fetchImpl: typeof fetch = fetch,
+): Promise<T> {
+  const raw = await queryOnyxAbci("vm/qeval", `${pkgPath}.${expr}`, rpcUrl, fetchImpl);
+  return JSON.parse(decodeQEvalString(raw)) as T;
+}
+
+export async function queryLiveEscrowBalance(
+  addr: string,
+  rpcUrl = ONYX_RPC_URL,
+  fetchImpl: typeof fetch = fetch,
+): Promise<number> {
+  const raw = await queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.EscrowBalance(${JSON.stringify(addr)})`, rpcUrl, fetchImpl);
+  return decodeQEvalInt(raw);
+}
+
+export async function queryLiveGuildPassport(
+  addr: string,
+  rpcUrl = ONYX_RPC_URL,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Record<string, unknown>> {
+  return queryLiveEvalJSON<Record<string, unknown>>(
+    GUILD_PKG_PATH,
+    `ExportPassportJSON(${JSON.stringify(addr.trim())})`,
+    rpcUrl,
+    fetchImpl,
+  );
+}
+
+export async function queryLiveEligibility(
+  addr: string,
+  minSettled: number,
+  minEarnedUgnot: number,
+  rpcUrl = ONYX_RPC_URL,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const safeS = Math.max(0, Math.floor(minSettled));
+  const safeE = Math.max(0, Math.floor(minEarnedUgnot));
+  const raw = await queryOnyxAbci(
+    "vm/qeval",
+    `${GUILD_PKG_PATH}.CheckEligibility(${JSON.stringify(addr.trim())}, ${safeS}, ${safeE})`,
+    rpcUrl,
+    fetchImpl,
+  );
+  return decodeQEvalBool(raw);
 }
 
 export async function fetchLiveOnyxSnapshot(
@@ -435,24 +620,46 @@ export async function fetchLiveOnyxSnapshot(
 
     let liveV1Stats: Record<string, unknown> | null = null;
     let liveV1Bounties: Record<string, unknown> | null = null;
+    let liveV1Leaderboard: Record<string, unknown> | null = null;
+    let liveRealmEscrowBalance: number | null = null;
     if (emptyMetas.v1?.status === "live") {
       try {
-        const [statsRaw, bountiesRaw] = await Promise.all([
+        const [statsRaw, bountiesRaw, lbRaw, balRaw] = await Promise.all([
           queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.ExportStatsJSON()`, rpcUrl, fetchImpl),
           queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.ExportBountiesJSON("", "", 0, 10)`, rpcUrl, fetchImpl),
+          queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.ExportLeaderboardJSON(10)`, rpcUrl, fetchImpl).catch(() => ""),
+          queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.EscrowBalance(${JSON.stringify(REALM_ESCROW_ADDRESS)})`, rpcUrl, fetchImpl).catch(() => ""),
         ]);
         liveV1Stats = JSON.parse(decodeQEvalString(statsRaw)) as Record<string, unknown>;
         liveV1Bounties = JSON.parse(decodeQEvalString(bountiesRaw)) as Record<string, unknown>;
+        if (lbRaw) {
+          liveV1Leaderboard = JSON.parse(decodeQEvalString(lbRaw)) as Record<string, unknown>;
+        }
+        if (balRaw) {
+          liveRealmEscrowBalance = decodeQEvalInt(balRaw);
+        }
       } catch {
         liveV1Stats = null;
       }
     }
 
     let liveGuildRenderPreview: string | null = null;
+    let liveAgentPassport: Record<string, unknown> | null = null;
+    let liveAgentEligible: boolean | null = null;
     if (emptyMetas.guild?.status === "live") {
       try {
-        const rendered = await queryOnyxAbci("vm/qrender", `${GUILD_PKG_PATH}:`, rpcUrl, fetchImpl);
-        liveGuildRenderPreview = rendered.slice(0, 600);
+        const [rendered, passRaw, eligRaw] = await Promise.all([
+          queryOnyxAbci("vm/qrender", `${GUILD_PKG_PATH}:`, rpcUrl, fetchImpl),
+          queryOnyxAbci("vm/qeval", `${GUILD_PKG_PATH}.ExportPassportJSON(${JSON.stringify(ONYX_AGENT_ADDR)})`, rpcUrl, fetchImpl).catch(() => ""),
+          queryOnyxAbci("vm/qeval", `${GUILD_PKG_PATH}.CheckEligibility(${JSON.stringify(ONYX_AGENT_ADDR)}, 2, 5000000)`, rpcUrl, fetchImpl).catch(() => ""),
+        ]);
+        liveGuildRenderPreview = rendered.slice(0, 720);
+        if (passRaw) {
+          liveAgentPassport = JSON.parse(decodeQEvalString(passRaw)) as Record<string, unknown>;
+        }
+        if (eligRaw) {
+          liveAgentEligible = decodeQEvalBool(eligRaw);
+        }
       } catch {
         liveGuildRenderPreview = null;
       }
@@ -473,6 +680,10 @@ export async function fetchLiveOnyxSnapshot(
       txs: emptyTxs,
       liveV1Stats,
       liveV1Bounties,
+      liveV1Leaderboard,
+      liveRealmEscrowBalance,
+      liveAgentPassport,
+      liveAgentEligible,
       liveGuildRenderPreview,
     };
   } catch (err) {

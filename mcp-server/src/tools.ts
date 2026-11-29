@@ -17,6 +17,8 @@ export type BountyStatus = (typeof VALID_STATUSES)[number];
 export const ESCROW_TOKEN_KEY = "gno.land/r/gnoland/wugnot.wugnot";
 export const WUGNOT_PKG_PATH = "gno.land/r/gnoland/wugnot";
 export const DEFAULT_V1_REALM_ADDRESS = "g1dkvpnfcp8saevy2g46x9z2ljyj9saez6akm39a";
+export const DEFAULT_CORE_PKG_PATH = "gno.land/p/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthcore/v0";
+export const DEFAULT_GUILD_REALM_PATH = "gno.land/r/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthguild/v0";
 export const MIN_REWARD_UGNOT = 100_000;
 export const MAX_ESCROW_UGNOT = 1_000_000_000_000;
 export const DEFAULT_GAS_WANTED = 10_000_000;
@@ -28,6 +30,25 @@ export interface HearthConfig {
   realmPath: string;
   gnowebBaseUrl: string;
   escrowRealmAddress?: string;
+  guildRealmPath?: string;
+  corePkgPath?: string;
+}
+
+export interface GuildPassportItem {
+  found?: boolean;
+  consumer_realm?: string;
+  upstream_realm?: string;
+  address?: string;
+  handle?: string;
+  is_agent?: boolean;
+  tier?: string;
+  settled_count?: number;
+  earned_ugnot?: number;
+  earned_formatted?: string;
+  rating_formatted?: string;
+  endorsement_count?: number;
+  upstream_total_bounties?: number;
+  upstream_total_escrow_ugnot?: number;
 }
 
 export interface BoardStats {
@@ -523,6 +544,124 @@ export class HearthToolbox {
         `bounty/${params.id}`,
         params.keyName ?? "<your-key>",
       ),
+    };
+  }
+
+  private guildPath(): string {
+    return this.config.guildRealmPath ?? DEFAULT_GUILD_REALM_PATH;
+  }
+
+  private corePath(): string {
+    return this.config.corePkgPath ?? DEFAULT_CORE_PKG_PATH;
+  }
+
+  async getGuildPassport(address: string) {
+    const addr = address.trim();
+    if (!addr) {
+      throw new Error("Address is required.");
+    }
+    return this.rpc.queryEvalJSON<GuildPassportItem>(
+      this.guildPath(),
+      `ExportPassportJSON(${quoteGnoExprString(addr)})`,
+    );
+  }
+
+  async checkEligibility(params: { address: string; minSettled?: number; minEarnedUgnot?: number }) {
+    const addr = params.address.trim();
+    if (!addr) {
+      throw new Error("Address is required.");
+    }
+    const minSettled = Math.max(0, Math.floor(params.minSettled ?? 1));
+    const minEarnedUgnot = Math.max(0, Math.floor(params.minEarnedUgnot ?? 0));
+    const [eligible, passport] = await Promise.all([
+      this.rpc.queryEvalBool(
+        this.guildPath(),
+        `CheckEligibility(${quoteGnoExprString(addr)}, ${minSettled}, ${minEarnedUgnot})`,
+      ),
+      this.getGuildPassport(addr),
+    ]);
+    return {
+      address: addr,
+      eligible,
+      minSettled,
+      minEarnedUgnot,
+      guildRealmPath: this.guildPath(),
+      passport,
+    };
+  }
+
+  async prepareEndorse(params: { builder: string; skillTag: string; note: string; keyName?: string }) {
+    const builder = params.builder.trim();
+    if (!builder.startsWith("g1") || builder.length < 16) {
+      throw new Error("builder must be a valid Gno bech32 address (g1...).");
+    }
+    const skillTag = params.skillTag.trim();
+    if (skillTag.length < 2 || skillTag.length > 32) {
+      throw new Error("skillTag must be 2-32 characters.");
+    }
+    const note = params.note.trim();
+    if (note.length < 6 || note.length > 240) {
+      throw new Error("note must be 6-240 characters.");
+    }
+
+    const profile = await this.getProfile(builder);
+    if (!profile.found) {
+      throw new Error(`Builder ${builder} does not have a registered hearthbounty/v1 profile.`);
+    }
+
+    const guildRealm = this.guildPath();
+    return {
+      builder,
+      builderHandle: profile.handle,
+      skillTag,
+      note,
+      guildRealmPath: guildRealm,
+      transaction: buildPreparedTx(
+        this.config,
+        "EndorseBuilder",
+        [builder, skillTag, note],
+        undefined,
+        `passport/${builder}`,
+        params.keyName ?? "<your-key>",
+        guildRealm,
+      ),
+    };
+  }
+
+  async verifyOnyxHealth() {
+    const [node, coreMeta, v1Meta, guildMeta, stats] = await Promise.all([
+      this.rpc.getStatus(),
+      this.rpc.queryPackageMeta(this.corePath()),
+      this.rpc.queryPackageMeta(this.config.realmPath),
+      this.rpc.queryPackageMeta(this.guildPath()),
+      this.rpc.queryEvalJSON<BoardStats>(this.config.realmPath, "ExportStatsJSON()"),
+    ]);
+
+    const escrowAddr = stats.escrow_address || this.config.escrowRealmAddress || DEFAULT_V1_REALM_ADDRESS;
+    const realmWugnotBalance = await this.rpc.queryEvalInt(
+      this.config.realmPath,
+      `EscrowBalance(${quoteGnoExprString(escrowAddr)})`,
+    );
+    const escrowInvariantOk = realmWugnotBalance === stats.total_escrow_ugnot;
+    const allModulesLive = coreMeta.status === "live" && v1Meta.status === "live" && guildMeta.status === "live";
+
+    return {
+      verified: allModulesLive && escrowInvariantOk,
+      node,
+      modules: {
+        core: { path: this.corePath(), status: coreMeta.status },
+        hearthbountyV1: { path: this.config.realmPath, status: v1Meta.status },
+        hearthguildV0: { path: this.guildPath(), status: guildMeta.status },
+      },
+      escrowAudit: {
+        escrowAddress: escrowAddr,
+        realmWugnotBalance,
+        reportedTotalEscrowUgnot: stats.total_escrow_ugnot,
+        escrowInvariantOk,
+        settledVolumeFormatted: formatUgnotAsGnot(stats.total_settled_ugnot),
+        activeEscrowFormatted: formatUgnotAsGnot(stats.total_escrow_ugnot),
+      },
+      stats,
     };
   }
 }

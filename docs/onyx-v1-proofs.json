@@ -2,5 +2,5 @@
   "coreStatus": "LIVE (HTTP 200)",
   "v1Status": "LIVE (HTTP 200)",
   "guildStatus": "LIVE (HTTP 200)",
-  "seededTxSummary": "12 live Onyx TXs (#1,379,191-#1,380,085): wugnot Deposit/Approve, 2 profiles, 3 bounties (6.00 GNOT escrowed, 2.00 GNOT settled)"
+  "seededTxSummary": "28 live Onyx TXs (#1,379,191-#1,493,921): 3 profiles (Journeyman AI agent), 5 bounties (9.00 GNOT conserved escrow, 5.50 GNOT settled), live H-1 TopUpBounty, M-1 ExpireSubmission, and 3 hearthguild/v0 peer endorsements"
 }

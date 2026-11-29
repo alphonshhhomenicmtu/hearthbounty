@@ -46,6 +46,38 @@ export function decodeQEvalStringResult(raw: string): string {
 }
 
 /**
+ * Decodes the Gno vm/qeval tuple return format for a single boolean result,
+ * e.g. `(true bool)` -> `true`.
+ */
+export function decodeQEvalBoolResult(raw: string): boolean {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^\((true|false)\s+bool\)$/);
+  if (match) {
+    return match[1] === "true";
+  }
+  if (trimmed === "true" || trimmed === "false") {
+    return trimmed === "true";
+  }
+  throw new Error(`Unexpected vm/qeval bool output: ${trimmed.slice(0, 160)}`);
+}
+
+/**
+ * Decodes the Gno vm/qeval tuple return format for a single integer result,
+ * e.g. `(6000000 int64)` -> `6000000`.
+ */
+export function decodeQEvalIntResult(raw: string): number {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^\((-?\d+)\s+(?:int|int64|uint64|int32|uint32)\)$/);
+  if (match) {
+    return Number(match[1]);
+  }
+  if (/^-?\d+$/.test(trimmed)) {
+    return Number(trimmed);
+  }
+  throw new Error(`Unexpected vm/qeval int output: ${trimmed.slice(0, 160)}`);
+}
+
+/**
  * Quotes a string argument safely for Gno vm/qeval expression syntax.
  */
 export function quoteGnoExprString(value: string): string {
@@ -174,6 +206,16 @@ export class GnoRpcClient {
   async queryEvalJSON<T>(pkgPath: string, expr: string): Promise<T> {
     const str = await this.queryEvalString(pkgPath, expr);
     return JSON.parse(str) as T;
+  }
+
+  async queryEvalBool(pkgPath: string, expr: string): Promise<boolean> {
+    const raw = await this.abciQuery("vm/qeval", `${pkgPath}.${expr}`);
+    return decodeQEvalBoolResult(raw);
+  }
+
+  async queryEvalInt(pkgPath: string, expr: string): Promise<number> {
+    const raw = await this.abciQuery("vm/qeval", `${pkgPath}.${expr}`);
+    return decodeQEvalIntResult(raw);
   }
 
   private async fetchJson<T>(url: string): Promise<T> {

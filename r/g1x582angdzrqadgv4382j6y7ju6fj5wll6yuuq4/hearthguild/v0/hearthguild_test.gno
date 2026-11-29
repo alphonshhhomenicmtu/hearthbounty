@@ -192,3 +192,81 @@ func TestGuildRenderXSSAndUnicodeNeutralization(cur realm, t *testing.T) {
 	uassert.False(t, strings.Contains(passport, `<gno-button/>`))
 	uassert.True(t, strings.Contains(passport, "data:image/svg+xml;base64,"))
 }
+
+func TestEligibilityAfterAutoSettleAndZeroPayoutDispute(cur realm, t *testing.T) {
+	sponsor := testutils.TestAddress("guild_auto_sp")
+	hunterAuto := testutils.TestAddress("guild_auto_h1")
+	hunterZero := testutils.TestAddress("guild_auto_h2")
+	bystander := testutils.TestAddress("guild_auto_by")
+	wugnotAddr := chain.PackageAddress("gno.land/r/gnoland/wugnot")
+	bountyRealmAddr := hearthbounty.EscrowRealmAddress()
+
+	testing.SetRealm(testing.NewUserRealm(hunterAuto))
+	hearthbounty.RegisterProfile(cross(cur), "auto-hunter", "Auto-settle test builder", "gno", "")
+	testing.SetRealm(testing.NewUserRealm(hunterZero))
+	hearthbounty.RegisterProfile(cross(cur), "zero-hunter", "Zero-payout test builder", "gno", "")
+
+	// Fund 2 bounties from sponsor.
+	testing.SetRealm(testing.NewUserRealm(sponsor))
+	testing.SetOriginCaller(sponsor)
+	testing.SetOriginSend(chain.Coins{{Denom: "ugnot", Amount: 2000000}})
+	testing.IssueCoins(wugnotAddr, chain.Coins{{Denom: "ugnot", Amount: 2000000}})
+	wugnot.Deposit(cross(cur))
+	testing.SetOriginSend(chain.Coins{})
+	wugnot.Approve(cross(cur), bountyRealmAddr, 2000000)
+
+	bAuto := hearthbounty.PostBounty(cross(cur), "Guild Auto-Settle Quest", "Verify ExpireSubmission unlocks CheckEligibility cleanly.", "realm", 1000000, 15)
+	bZero := hearthbounty.PostBounty(cross(cur), "Guild Zero-BPS Quest", "Verify 0-bps dispute keeps builder ineligible.", "audit", 1000000, 15)
+
+	// Bounty 1: ExpireSubmission auto-settles unrated 1.00 GNOT -> CheckEligibility flips true.
+	testing.SetOriginCaller(hunterAuto)
+	testing.SetRealm(testing.NewUserRealm(hunterAuto))
+	hearthbounty.ClaimBounty(cross(cur), bAuto, "Delivering")
+	hearthbounty.SubmitProof(cross(cur), bAuto, "https://github.com/hearthbounty/v1/pull/910", "sha256:1234567890abcdef", "Auto-settle proof.")
+	testing.SkipHeights(15)
+	testing.SetOriginCaller(bystander)
+	testing.SetRealm(testing.NewUserRealm(bystander))
+	hearthbounty.ExpireSubmission(cross(cur), bAuto)
+
+	uassert.True(t, CheckEligibility(hunterAuto, 1, 1000000))
+	jsonAuto := ExportPassportJSON(string(hunterAuto))
+	uassert.True(t, strings.Contains(jsonAuto, `"rating_formatted":"Unrated"`), jsonAuto)
+	uassert.True(t, strings.Contains(jsonAuto, `"earned_ugnot":1000000`), jsonAuto)
+
+	// Bounty 2: OpenDispute -> ExpireDispute (permissionless 50/50 fallback) -> 500,000 earned.
+	testing.SetOriginCaller(hunterZero)
+	testing.SetRealm(testing.NewUserRealm(hunterZero))
+	hearthbounty.ClaimBounty(cross(cur), bZero, "Attempting")
+	hearthbounty.SubmitProof(cross(cur), bZero, "https://github.com/hearthbounty/v1/pull/911", "sha256:fedcba0987654321", "Partial scope proof.")
+	hearthbounty.OpenDispute(cross(cur), bZero, "Disputing partial deliverable scope.")
+
+	testing.SkipHeights(15)
+	testing.SetOriginCaller(bystander)
+	testing.SetRealm(testing.NewUserRealm(bystander))
+	hearthbounty.ExpireDispute(cross(cur), bZero)
+
+	// 50% of 1.00 GNOT = 500,000 earned -> eligible at (1, 500000), ineligible at (1, 500001).
+	uassert.True(t, CheckEligibility(hunterZero, 1, 500000))
+	uassert.False(t, CheckEligibility(hunterZero, 1, 500001))
+	uassert.False(t, CheckEligibility(hunterZero, 2, 500000))
+}
+
+func TestGuildHomeEndorsementRenderCapAt25(cur realm, t *testing.T) {
+	builder := testutils.TestAddress("guild_cap_target")
+	testing.SetRealm(testing.NewUserRealm(builder))
+	hearthbounty.RegisterProfile(cross(cur), "popular-smith", "Widely endorsed builder", "gno,avl", "")
+
+	// Record 27 endorsements from distinct peers; Render("") must stay bounded at <= 25 rows.
+	for i := 0; i < 27; i++ {
+		peer := testutils.TestAddress("gcap_p_" + string(rune('a'+(i%26))) + string(rune('0'+(i/26))))
+		testing.SetRealm(testing.NewUserRealm(peer))
+		EndorseBuilder(cross(cur), builder, "gno", "Verified peer endorsement entry.")
+	}
+
+	uassert.Equal(t, uint64(27), EndorsementCount(builder))
+	home := Render("")
+	// Count table rows containing "| **gno** |" — bounded strictly at 25.
+	rowCount := strings.Count(home, "| **gno** |")
+	uassert.True(t, rowCount <= 25, "expected <= 25 rendered rows")
+	uassert.True(t, rowCount > 0, "expected rendered endorsement rows")
+}

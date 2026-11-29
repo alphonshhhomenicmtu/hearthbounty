@@ -397,14 +397,15 @@ export async function runDiagnostics(options?: { skipLiveOnyx?: boolean }): Prom
   checks.push(
     await runCheck(
       "diag-mcp",
-      "MCP 12-Tool Emulator & Mainnet Write-Safety Block",
+      "MCP 15-Tool Catalog (incl. HearthGuild Passport) & Mainnet Write-Safety Block",
       "mcp",
       async () => {
-        assertEq(MCP_TOOLS.length, 12, "12 MCP tools registered");
+        assertEq(MCP_TOOLS.length, 15, "15 MCP tools registered");
         assertThrows(() => assertWritableChain("gnoland-1"), "Safety block", "gnoland-1 block");
         assertThrows(() => assertWritableChain("mainnet"), "Safety block", "mainnet block");
         const r = new HearthBountyRealm(arbiter.address, 100);
         r.seedBalances();
+        r.registerProfile({ caller: agent.address }, "anvil-mcp-agent", "AI", "gno", "mcp://anvil");
         const blocked = await executeMcpTool(
           r,
           "hearth_prepare_post_bounty",
@@ -417,6 +418,17 @@ export async function runDiagnostics(options?: { skipLiveOnyx?: boolean }): Prom
           "gnoland-1",
         );
         assertEq(blocked.ok, false, "mainnet write prep must fail");
+        const blockedEndorse = await executeMcpTool(
+          r,
+          "hearth_prepare_endorse",
+          {
+            builder: agent.address,
+            skillTag: "audit",
+            note: "Mainnet endorsement write must also be blocked.",
+          },
+          "gnoland-1",
+        );
+        assertEq(blockedEndorse.ok, false, "mainnet endorse prep must fail");
         const allowed = await executeMcpTool(
           r,
           "hearth_prepare_post_bounty",
@@ -429,14 +441,17 @@ export async function runDiagnostics(options?: { skipLiveOnyx?: boolean }): Prom
           "onyx-1",
         );
         assertEq(allowed.ok, true, "onyx-1 write prep must succeed");
+        const passportRes = await executeMcpTool(r, "hearth_guild_passport", { address: agent.address }, "onyx-1");
+        assertEq(passportRes.ok, true, "guild passport read succeeds");
         const statusRes = await executeMcpTool(r, "hearth_chain_status", {}, "onyx-1");
         assertEq((statusRes.response as { packageStatus: string }).packageStatus, "in-browser-emulator", "honest emulator status");
-        return "12 MCP tools verified; gnoland-1 writes blocked; onyx-1 wugnot pre-steps + PostBounty built.";
+        return "15 MCP tools verified (incl. hearthguild/v0 passport, eligibility & endorse); gnoland-1 writes blocked.";
       },
     ),
   );
 
   if (!options?.skipLiveOnyx) {
+    let cachedSnap: Awaited<ReturnType<typeof fetchLiveOnyxSnapshot>> | null = null;
     checks.push(
       await runCheck(
         "diag-onyx-rpc",
@@ -444,6 +459,7 @@ export async function runDiagnostics(options?: { skipLiveOnyx?: boolean }): Prom
         "onyx",
         async () => {
           const snap = await fetchLiveOnyxSnapshot();
+          cachedSnap = snap;
           if (!snap.online || !snap.node) {
             throw new Error(`Onyx RPC unreachable: ${snap.error ?? "network error"}`);
           }
@@ -458,10 +474,39 @@ export async function runDiagnostics(options?: { skipLiveOnyx?: boolean }): Prom
             }
           }
           const totalBounties = Number(snap.liveV1Stats?.total_bounties ?? 0);
-          if (totalBounties < 3) {
-            throw new Error(`Expected >=3 live seeded bounties on hearthbounty/v1, got ${totalBounties}`);
+          if (totalBounties < 5) {
+            throw new Error(`Expected >=5 live seeded bounties on hearthbounty/v1, got ${totalBounties}`);
           }
-          return `onyx-1 live at #${snap.node.latestBlockHeight.toLocaleString()} (${snap.latencyMs}ms); hearthcore/v0=live @ #1,374,766; hearthbounty/v1=live @ #1,378,958 (${totalBounties} seeded bounties); hearthguild/v0=${snap.metas.guild?.status ?? "?"} @ #1,378,960.`;
+          return `onyx-1 live at #${snap.node.latestBlockHeight.toLocaleString()} (${snap.latencyMs}ms); hearthcore/v0=live; hearthbounty/v1=live (${totalBounties} bounties); hearthguild/v0=live.`;
+        },
+      ),
+    );
+
+    checks.push(
+      await runCheck(
+        "diag-onyx-escrow-guild",
+        "Live Onyx 1:1 wugnot Escrow Conservation & HearthGuild Passport Gate",
+        "onyx",
+        async () => {
+          const snap = cachedSnap ?? (await fetchLiveOnyxSnapshot());
+          if (!snap.online || !snap.liveV1Stats) {
+            throw new Error("Onyx snapshot unavailable for live escrow & passport audit.");
+          }
+          const reportedEscrow = Number(snap.liveV1Stats.total_escrow_ugnot ?? -1);
+          if (snap.liveRealmEscrowBalance === null || snap.liveRealmEscrowBalance === undefined) {
+            throw new Error("Failed to query live hearthbounty/v1.EscrowBalance(realm).");
+          }
+          assertEq(snap.liveRealmEscrowBalance, reportedEscrow, "live wugnot EscrowBalance == total_escrow_ugnot");
+          const pass = snap.liveAgentPassport;
+          if (!pass || pass.found !== true) {
+            throw new Error("Live hearthguild/v0.ExportPassportJSON(anvil-onyx-agent) returned not found.");
+          }
+          assertEq(String(pass.tier), "Journeyman", "anvil-onyx-agent live Journeyman tier");
+          if (Number(pass.endorsement_count ?? 0) < 2) {
+            throw new Error(`Expected >=2 live endorsements on hearthguild/v0, got ${String(pass.endorsement_count)}`);
+          }
+          assertEq(snap.liveAgentEligible, true, "live hearthguild/v0.CheckEligibility(2, 5000000)");
+          return `EscrowBalance(${snap.liveRealmEscrowBalance.toLocaleString()}) == total_escrow_ugnot(${reportedEscrow.toLocaleString()}); anvil-onyx-agent=Journeyman (${String(pass.endorsement_count)} endorsements, eligible=true).`;
         },
       ),
     );

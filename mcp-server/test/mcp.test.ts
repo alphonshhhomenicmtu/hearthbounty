@@ -3,6 +3,8 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
+  decodeQEvalBoolResult,
+  decodeQEvalIntResult,
   decodeQEvalStringResult,
   GnoRpcClient,
   normalizeRpcUrl,
@@ -12,6 +14,8 @@ import { createHearthMcpServer } from "../src/server.js";
 import {
   assertWritableChain,
   computeProofDigest,
+  DEFAULT_CORE_PKG_PATH,
+  DEFAULT_GUILD_REALM_PATH,
   DEFAULT_V1_REALM_ADDRESS,
   ESCROW_TOKEN_KEY,
   formatUgnotAsGnot,
@@ -27,6 +31,8 @@ const SAMPLE_CONFIG: HearthConfig = {
   realmPath: "gno.land/r/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthbounty/v1",
   gnowebBaseUrl: "https://onyx.testnets.gno.land",
   escrowRealmAddress: DEFAULT_V1_REALM_ADDRESS,
+  guildRealmPath: DEFAULT_GUILD_REALM_PATH,
+  corePkgPath: DEFAULT_CORE_PKG_PATH,
 };
 
 function encodeAbciString(s: string): { result: { response: { ResponseBase: { Data: string } } } } {
@@ -73,7 +79,7 @@ test("Deterministic SHA-256 proof digest and GNOT formatting", () => {
   assert.equal(formatUgnotAsGnot(123_456), "0.123456 GNOT");
 });
 
-test("MCP server registers all 12 tools and executes PostBounty wugnot prep over MCP protocol", async () => {
+test("MCP server registers all 15 tools and executes PostBounty wugnot prep over MCP protocol", async () => {
   const server = createHearthMcpServer(SAMPLE_CONFIG);
   const client = new Client({ name: "hearth-test-client", version: "1.1.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -84,11 +90,14 @@ test("MCP server registers all 12 tools and executes PostBounty wugnot prep over
   const names = listed.tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
     "hearth_chain_status",
+    "hearth_check_eligibility",
     "hearth_get_bounty",
     "hearth_get_profile",
+    "hearth_guild_passport",
     "hearth_leaderboard",
     "hearth_list_bounties",
     "hearth_prepare_claim",
+    "hearth_prepare_endorse",
     "hearth_prepare_expire_dispute",
     "hearth_prepare_expire_submission",
     "hearth_prepare_post_bounty",
@@ -558,4 +567,182 @@ test("Read helpers enforce positive bounty IDs, non-empty profile addresses, and
 
   assert.ok(seenExprs.some((e) => e.includes(`ExportBountiesJSON("open", "", 0, 100)`)));
   assert.ok(seenExprs.some((e) => e.includes(`ExportLeaderboardJSON(1)`)));
+});
+
+test("RPC bool and int vm/qeval decoders parse tuples cleanly and reject malformed outputs", () => {
+  assert.equal(decodeQEvalBoolResult("(true bool)"), true);
+  assert.equal(decodeQEvalBoolResult("(false bool)"), false);
+  assert.equal(decodeQEvalBoolResult("true"), true);
+  assert.throws(() => decodeQEvalBoolResult(`("yes" string)`), /Unexpected vm\/qeval bool output/);
+
+  assert.equal(decodeQEvalIntResult("(9000000 int64)"), 9_000_000);
+  assert.equal(decodeQEvalIntResult("(0 uint64)"), 0);
+  assert.equal(decodeQEvalIntResult("42"), 42);
+  assert.throws(() => decodeQEvalIntResult(`("42" string)`), /Unexpected vm\/qeval int output/);
+});
+
+test("HearthGuild v0 passport, CheckEligibility, and EndorseBuilder tools work end-to-end", async () => {
+  const builderAddr = "g1ynlurnj04nwdk9g9e5tgn2t7c2v3v2zra7rrv8";
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const parsed = new URL(String(input));
+    const decoded = Buffer.from((parsed.searchParams.get("data") ?? "").replace(/^0x/, ""), "hex").toString("utf8");
+    if (decoded.includes("ExportPassportJSON")) {
+      return new Response(
+        JSON.stringify(
+          encodeQEvalString(
+            JSON.stringify({
+              found: true,
+              consumer_realm: DEFAULT_GUILD_REALM_PATH,
+              upstream_realm: SAMPLE_CONFIG.realmPath,
+              address: builderAddr,
+              handle: "anvil-onyx-agent",
+              is_agent: true,
+              tier: "Journeyman",
+              settled_count: 2,
+              earned_ugnot: 5_500_000,
+              earned_formatted: "5.50 GNOT",
+              rating_formatted: "5.0 / 5.0",
+              endorsement_count: 2,
+              upstream_total_bounties: 5,
+              upstream_total_escrow_ugnot: 9_000_000,
+            }),
+          ),
+        ),
+      );
+    }
+    if (decoded.includes("CheckEligibility")) {
+      return new Response(JSON.stringify(encodeAbciString("(true bool)")));
+    }
+    if (decoded.includes("ExportProfileJSON")) {
+      if (decoded.includes(builderAddr)) {
+        return new Response(
+          JSON.stringify(encodeQEvalString(JSON.stringify({ found: true, address: builderAddr, handle: "anvil-onyx-agent" }))),
+        );
+      }
+      return new Response(JSON.stringify(encodeQEvalString(JSON.stringify({ found: false }))));
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const tools = new HearthToolbox(new GnoRpcClient({ rpcUrl: SAMPLE_CONFIG.rpcUrl, fetchImpl: mockFetch }), SAMPLE_CONFIG);
+
+  const passport = await tools.getGuildPassport(builderAddr);
+  assert.equal(passport.found, true);
+  assert.equal(passport.tier, "Journeyman");
+  assert.equal(passport.endorsement_count, 2);
+
+  const elig = await tools.checkEligibility({ address: builderAddr, minSettled: 2, minEarnedUgnot: 5_000_000 });
+  assert.equal(elig.eligible, true);
+  assert.equal(elig.passport.settled_count, 2);
+
+  const endorseTx = await tools.prepareEndorse({
+    builder: builderAddr,
+    skillTag: "audit",
+    note: "Verified live Onyx escrow invariant and adversarial suite.",
+    keyName: "peer-key",
+  });
+  assert.equal(endorseTx.builderHandle, "anvil-onyx-agent");
+  assert.equal(endorseTx.transaction.pkgPath, DEFAULT_GUILD_REALM_PATH);
+  assert.equal(endorseTx.transaction.func, "EndorseBuilder");
+  assert.match(endorseTx.transaction.gnokeyCommand, /hearthguild\/v0/);
+
+  // Guard checks: invalid address, short skillTag/note, unregistered builder, and mainnet block.
+  await assert.rejects(
+    () => tools.prepareEndorse({ builder: "bad", skillTag: "gno", note: "Valid note text." }),
+    /valid Gno bech32/,
+  );
+  await assert.rejects(
+    () => tools.prepareEndorse({ builder: builderAddr, skillTag: "x", note: "Valid note text." }),
+    /skillTag must be 2-32/,
+  );
+  await assert.rejects(
+    () => tools.prepareEndorse({ builder: builderAddr, skillTag: "gno", note: "short" }),
+    /note must be 6-240/,
+  );
+  await assert.rejects(
+    () =>
+      tools.prepareEndorse({
+        builder: "g1missing0000000000000000000000000000000",
+        skillTag: "gno",
+        note: "Valid note text.",
+      }),
+    /does not have a registered/,
+  );
+
+  const mainnetTools = new HearthToolbox(
+    new GnoRpcClient({ rpcUrl: SAMPLE_CONFIG.rpcUrl, fetchImpl: mockFetch }),
+    { ...SAMPLE_CONFIG, chainId: "gnoland-1" },
+  );
+  await assert.rejects(
+    () =>
+      mainnetTools.prepareEndorse({
+        builder: builderAddr,
+        skillTag: "gno",
+        note: "Mainnet endorsement write must be refused.",
+      }),
+    /Safety block/,
+  );
+});
+
+test("verifyOnyxHealth confirms 3-module liveness and exact EscrowBalance conservation", async () => {
+  const makeFetch = (balanceUgnot: number) =>
+    (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/status")) {
+        return new Response(
+          JSON.stringify({
+            result: {
+              node_info: { network: "onyx-1", moniker: "rpc" },
+              sync_info: { latest_block_height: "1494000", latest_block_time: "2026-11-29T06:40:00Z", catching_up: false },
+            },
+          }),
+        );
+      }
+      const parsed = new URL(url);
+      const decoded = Buffer.from((parsed.searchParams.get("data") ?? "").replace(/^0x/, ""), "hex").toString("utf8");
+      if (url.includes("qpkgmeta_json")) {
+        return new Response(JSON.stringify(encodeAbciString(JSON.stringify({ status: "live" }))));
+      }
+      if (decoded.includes("ExportStatsJSON")) {
+        return new Response(
+          JSON.stringify(
+            encodeQEvalString(
+              JSON.stringify({
+                realm_path: SAMPLE_CONFIG.realmPath,
+                escrow_address: DEFAULT_V1_REALM_ADDRESS,
+                arbiter: "g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4",
+                chain_height: 1494000,
+                total_bounties: 5,
+                open_count: 1,
+                claimed_count: 1,
+                submitted_count: 1,
+                disputed_count: 0,
+                settled_count: 2,
+                cancelled_count: 0,
+                profile_count: 3,
+                agent_count: 1,
+                total_escrow_ugnot: 9_000_000,
+                total_settled_ugnot: 5_500_000,
+                total_refund_ugnot: 0,
+              }),
+            ),
+          ),
+        );
+      }
+      if (decoded.includes("EscrowBalance")) {
+        return new Response(JSON.stringify(encodeAbciString(`(${balanceUgnot} int64)`)));
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+  const okTools = new HearthToolbox(new GnoRpcClient({ rpcUrl: SAMPLE_CONFIG.rpcUrl, fetchImpl: makeFetch(9_000_000) }), SAMPLE_CONFIG);
+  const okReport = await okTools.verifyOnyxHealth();
+  assert.equal(okReport.verified, true);
+  assert.equal(okReport.escrowAudit.escrowInvariantOk, true);
+  assert.equal(okReport.escrowAudit.activeEscrowFormatted, "9.00 GNOT");
+
+  const driftTools = new HearthToolbox(new GnoRpcClient({ rpcUrl: SAMPLE_CONFIG.rpcUrl, fetchImpl: makeFetch(8_999_999) }), SAMPLE_CONFIG);
+  const driftReport = await driftTools.verifyOnyxHealth();
+  assert.equal(driftReport.verified, false);
+  assert.equal(driftReport.escrowAudit.escrowInvariantOk, false);
 });

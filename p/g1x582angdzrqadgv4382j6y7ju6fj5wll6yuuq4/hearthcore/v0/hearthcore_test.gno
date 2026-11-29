@@ -318,3 +318,27 @@ func TestSVGVisualsAllStatesAndXMLEscaping(t *testing.T) {
 	uassert.True(t, strings.HasPrefix(humanBadge, "![HearthBounty Reputation Badge](data:image/svg+xml;base64,"))
 	uassert.False(t, strings.Contains(humanBadge, "<script>"))
 }
+
+func TestJSONBuilderUnicodeAndSplitMonotonicity(t *testing.T) {
+	// Verify UTF-8 multibyte text and JSON control delimiters survive QuoteJSON cleanly.
+	raw := "İ-tavern \"escrow\" \\ path\tline1\nline2\x1f"
+	quoted := QuoteJSON(raw)
+	uassert.Equal(t, `"İ-tavern \"escrow\" \\ path\tline1\nline2\u001f"`, quoted)
+
+	// Verify ComputeSplit is monotonically non-decreasing in hunterBps and strictly
+	// non-increasing in sponsorRefundUgnot across tricky prime and near-boundary amounts.
+	amounts := []int64{1, 7, 9999, 10001, 100003, 9999999, 1000000000000}
+	bpsSteps := []uint64{0, 1, 2, 10, 333, 1000, 3333, 5000, 6667, 9000, 9998, 9999, 10000}
+	for _, amt := range amounts {
+		prevH := int64(-1)
+		prevS := amt + 1
+		for _, bps := range bpsSteps {
+			h, s := ComputeSplit(amt, bps)
+			uassert.Equal(t, amt, h+s)
+			uassert.True(t, h >= prevH)
+			uassert.True(t, s <= prevS)
+			prevH = h
+			prevS = s
+		}
+	}
+}

@@ -20,8 +20,19 @@ import {
   validateRating,
 } from "../src/engine.js";
 import { runDiagnostics } from "../src/diag.js";
-import { assertWritableChain, executeMcpTool, MCP_TOOLS } from "../src/mcp.js";
-import { fetchLiveOnyxSnapshot, ONYX_ARTIFACTS, queryLiveRender } from "../src/onyx.js";
+import { assertWritableChain, executeMcpTool, executeMcpToolLiveOnyx, MCP_TOOLS } from "../src/mcp.js";
+import {
+  decodeQEvalBool,
+  decodeQEvalInt,
+  fetchLiveOnyxSnapshot,
+  ONYX_AGENT_ADDR,
+  ONYX_ARTIFACTS,
+  ONYX_SEEDED_TXS,
+  queryLiveEligibility,
+  queryLiveEscrowBalance,
+  queryLiveGuildPassport,
+  queryLiveRender,
+} from "../src/onyx.js";
 import { renderEscrowDistributionSVG, renderLifecycleSVG } from "../src/svg.js";
 
 test("Engine pure math matches hearthcore/v0 ComputeSplit and ComputeTier", () => {
@@ -67,9 +78,9 @@ test("Adversarial Breaker Lab executes and defends all 4 V2.1 exploit suites", (
   }
 });
 
-test("Full MCP emulator executes all 12 tools, enforces HTTPS-only proofs, and blocks gnoland-1 writes", async () => {
+test("Full MCP emulator executes all 15 tools, enforces HTTPS-only proofs, and blocks gnoland-1 writes", async () => {
   const realm = createSeededRealm();
-  assert.equal(MCP_TOOLS.length, 12);
+  assert.equal(MCP_TOOLS.length, 15);
 
   assert.throws(() => assertWritableChain("gnoland-1"), /Safety block/);
   assert.throws(() => assertWritableChain("mainnet"), /Safety block/);
@@ -641,4 +652,234 @@ test("Engine leaderboard sorts deterministically and AgentCount tracks profile t
   const ranked = r.getRankedProfiles();
   assert.equal(ranked[0].address, sponsor.address);
   assert.equal(ranked[1].address, builder.address);
+});
+
+test("Onyx qeval bool/int decoders and HearthGuild live query helpers work cleanly", async () => {
+  assert.equal(decodeQEvalBool("(true bool)"), true);
+  assert.equal(decodeQEvalBool("(false bool)"), false);
+  assert.throws(() => decodeQEvalBool(`("yes" string)`), /bool tuple/);
+
+  assert.equal(decodeQEvalInt("(9000000 int64)"), 9_000_000);
+  assert.equal(decodeQEvalInt("(0 uint64)"), 0);
+  assert.throws(() => decodeQEvalInt(`("nope" string)`), /int tuple/);
+
+  assert.equal(ONYX_SEEDED_TXS.length, 28);
+
+  const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const parsed = new URL(String(input));
+    const decoded = Buffer.from((parsed.searchParams.get("data") ?? "").replace(/^0x/, ""), "hex").toString("utf8");
+    if (decoded.includes("EscrowBalance")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(9000000 int64)") } } } }));
+    }
+    if (decoded.includes("CheckEligibility")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(true bool)") } } } }));
+    }
+    if (decoded.includes("ExportPassportJSON")) {
+      return new Response(
+        JSON.stringify({
+          result: {
+            response: {
+              ResponseBase: {
+                Data: b64(`(${JSON.stringify(JSON.stringify({ found: true, tier: "Journeyman", endorsement_count: 2 }))} string)`),
+              },
+            },
+          },
+        }),
+      );
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  assert.equal(await queryLiveEscrowBalance("g1dkvpnfcp8saevy2g46x9z2ljyj9saez6akm39a", "https://mock.onyx", mockFetch), 9_000_000);
+  assert.equal(await queryLiveEligibility(ONYX_AGENT_ADDR, 2, 5_000_000, "https://mock.onyx", mockFetch), true);
+  const pass = await queryLiveGuildPassport(ONYX_AGENT_ADDR, "https://mock.onyx", mockFetch);
+  assert.equal(pass.tier, "Journeyman");
+  assert.equal(pass.endorsement_count, 2);
+});
+
+test("MCP simulator supports HearthGuild passport, CheckEligibility, and EndorseBuilder guards", async () => {
+  const realm = createSeededRealm();
+  const [, agent, builder] = DEMO_ACTORS;
+
+  const pass = await executeMcpTool(realm, "hearth_guild_passport", { address: agent.address }, "onyx-1");
+  assert.equal(pass.ok, true);
+  assert.equal((pass.response as { found: boolean; tier: string }).found, true);
+  assert.equal((pass.response as { tier: string }).tier, "Journeyman");
+
+  const eligYes = await executeMcpTool(
+    realm,
+    "hearth_check_eligibility",
+    { address: agent.address, minSettled: 1, minEarnedUgnot: 10_000_000 },
+    "onyx-1",
+  );
+  assert.equal(eligYes.ok, true);
+  assert.equal((eligYes.response as { eligible: boolean }).eligible, true);
+
+  const eligNo = await executeMcpTool(
+    realm,
+    "hearth_check_eligibility",
+    { address: builder.address, minSettled: 1, minEarnedUgnot: 1_000_000 },
+    "onyx-1",
+  );
+  assert.equal(eligNo.ok, true);
+  assert.equal((eligNo.response as { eligible: boolean }).eligible, false);
+
+  const endorseOk = await executeMcpTool(
+    realm,
+    "hearth_prepare_endorse",
+    { builder: agent.address, skillTag: "avl", note: "Verified settled AVL bounty work." },
+    "onyx-1",
+  );
+  assert.equal(endorseOk.ok, true);
+  assert.match((endorseOk.response as { transaction: { gnokeyCommand: string } }).transaction.gnokeyCommand, /hearthguild\/v0/);
+
+  const endorseBlocked = await executeMcpTool(
+    realm,
+    "hearth_prepare_endorse",
+    { builder: agent.address, skillTag: "avl", note: "Blocked on mainnet." },
+    "gnoland-1",
+  );
+  assert.equal(endorseBlocked.ok, false);
+  assert.match(endorseBlocked.error ?? "", /Safety block/);
+});
+
+test("executeMcpToolLiveOnyx executes live ABCI queries and enforces mainnet write block", async () => {
+  const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const parsed = new URL(String(input));
+    const decoded = Buffer.from((parsed.searchParams.get("data") ?? "").replace(/^0x/, ""), "hex").toString("utf8");
+    if (decoded.includes("ExportBountiesJSON")) {
+      return new Response(
+        JSON.stringify({
+          result: {
+            response: {
+              ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ chain_height: 1493933, count: 1, bounties: [{ id: 3, status: "open" }] }))} string)`) },
+            },
+          },
+        }),
+      );
+    }
+    if (decoded.includes("ExportPassportJSON")) {
+      return new Response(
+        JSON.stringify({
+          result: {
+            response: {
+              ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ found: true, handle: "anvil-onyx-agent", tier: "Journeyman", endorsement_count: 2 }))} string)`) },
+            },
+          },
+        }),
+      );
+    }
+    if (decoded.includes("CheckEligibility")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(true bool)") } } } }));
+    }
+    if (decoded.includes("ExportProfileJSON")) {
+      return new Response(
+        JSON.stringify({
+          result: {
+            response: {
+              ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ found: true, handle: "anvil-onyx-agent" }))} string)`) },
+            },
+          },
+        }),
+      );
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const list = await executeMcpToolLiveOnyx("hearth_list_bounties", { status: "open" }, "onyx-1", "https://mock.onyx", mockFetch);
+  assert.equal(list.ok, true);
+  assert.equal((list.response as { count: number }).count, 1);
+
+  const elig = await executeMcpToolLiveOnyx(
+    "hearth_check_eligibility",
+    { address: ONYX_AGENT_ADDR, minSettled: 2, minEarnedUgnot: 5_000_000 },
+    "onyx-1",
+    "https://mock.onyx",
+    mockFetch,
+  );
+  assert.equal(elig.ok, true);
+  assert.equal((elig.response as { eligible: boolean }).eligible, true);
+
+  const endorseLive = await executeMcpToolLiveOnyx(
+    "hearth_prepare_endorse",
+    { builder: ONYX_AGENT_ADDR, skillTag: "audit", note: "Verified live Onyx work." },
+    "onyx-1",
+    "https://mock.onyx",
+    mockFetch,
+  );
+  assert.equal(endorseLive.ok, true);
+
+  const mainnetBlocked = await executeMcpToolLiveOnyx(
+    "hearth_prepare_endorse",
+    { builder: ONYX_AGENT_ADDR, skillTag: "audit", note: "Mainnet write must fail." },
+    "gnoland-1",
+    "https://mock.onyx",
+    mockFetch,
+  );
+  assert.equal(mainnetBlocked.ok, false);
+  assert.match(mainnetBlocked.error ?? "", /Safety block/);
+});
+
+test("Onyx snapshot fetches live realm escrow balance and HearthGuild eligibility in parallel", async () => {
+  const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/status")) {
+      return new Response(
+        JSON.stringify({
+          result: {
+            node_info: { network: "onyx-1", moniker: "rpc" },
+            sync_info: { latest_block_height: "1493950", latest_block_time: "2026-11-29T06:45:00Z", catching_up: false },
+          },
+        }),
+      );
+    }
+    if (url.includes("/tx?hash=")) {
+      const match = ONYX_ARTIFACTS.find((a) => url.includes(encodeURIComponent(a.txHashHex)));
+      return new Response(
+        JSON.stringify({
+          result: {
+            hash: match?.txHashHex ?? "0x0",
+            height: String(match?.expectedBlockHeight ?? 1),
+            tx_result: { GasUsed: String(match?.expectedGasUsed ?? 1), GasWanted: "200000000", ResponseBase: {} },
+          },
+        }),
+      );
+    }
+    const parsed = new URL(url);
+    const decoded = Buffer.from((parsed.searchParams.get("data") ?? "").replace(/^0x/, ""), "hex").toString("utf8");
+    if (url.includes("qpkgmeta_json")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(JSON.stringify({ path: decoded, status: "live" })) } } } }));
+    }
+    if (decoded.includes("ExportStatsJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ total_bounties: 5, total_escrow_ugnot: 9_000_000 }))} string)`) } } } }));
+    }
+    if (decoded.includes("ExportBountiesJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ count: 5, bounties: [] }))} string)`) } } } }));
+    }
+    if (decoded.includes("ExportLeaderboardJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ count: 3, leaderboard: [] }))} string)`) } } } }));
+    }
+    if (decoded.includes("EscrowBalance")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(9000000 int64)") } } } }));
+    }
+    if (decoded.includes("ExportPassportJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ found: true, tier: "Journeyman", endorsement_count: 2 }))} string)`) } } } }));
+    }
+    if (decoded.includes("CheckEligibility")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(true bool)") } } } }));
+    }
+    if (url.includes("qrender")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("# HearthGuild Passport") } } } }));
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const snap = await fetchLiveOnyxSnapshot("https://mock.onyx.local", mockFetch);
+  assert.equal(snap.online, true);
+  assert.equal(snap.liveRealmEscrowBalance, 9_000_000);
+  assert.equal(snap.liveAgentEligible, true);
+  assert.equal(snap.liveAgentPassport?.tier, "Journeyman");
 });

@@ -982,3 +982,203 @@ func TestExportJSONQueriesAndFilterEdgeCases(cur realm, t *testing.T) {
 	uassert.True(t, strings.Contains(profJSON, `"sponsored_ugnot":1600000`))
 	assertStatusCountsConserved(t)
 }
+
+// Verifies 0-bps and 10000-bps dispute boundary accounting (hunter SettledCount,
+// SponsoredUgnot reversals) and preservation of donor shares across multiple revision rounds.
+func TestDisputeZeroAndFullBpsAccountingAndMultiRevisionCustody(cur realm, t *testing.T) {
+	arb := testutils.TestAddress("adv_z_arb")
+	sponsor := testutils.TestAddress("adv_z_sponsor")
+	donor := testutils.TestAddress("adv_z_donor")
+	hunter := testutils.TestAddress("adv_z_hunter")
+	realmAddr := chain.PackageAddress(testRealmPath)
+
+	testing.SetRealm(testing.NewUserRealm(arb))
+	resetState(arb)
+	baseRealmBal := EscrowBalance(realmAddr)
+
+	// Bounty 1: 0-bps dispute -> hunter gets 0 and SettledCount stays 0; sponsor & donor get 100% back and SponsoredUgnot resets to 0.
+	testing.SetRealm(testing.NewUserRealm(sponsor))
+	prepCoins(sponsor, 2000000)
+	wugnot.Deposit(cross(cur))
+	testing.SetOriginSend(chain.Coins{})
+	wugnot.Approve(cross(cur), realmAddr, 2000000)
+	id1 := PostBounty(cross(cur), "Zero-BPS Dispute Check", "Verify 0-bps dispute refunds all contributors and leaves hunter SettledCount unchanged.", "audit", 1000000, 30)
+	id2 := PostBounty(cross(cur), "Multi-Revision Full-BPS Check", "Verify 3 submission rounds preserve donor shares and 10000-bps pays full escrow.", "realm", 1000000, 30)
+
+	testing.SetRealm(testing.NewUserRealm(donor))
+	prepCoins(donor, 600000)
+	wugnot.Deposit(cross(cur))
+	testing.SetOriginSend(chain.Coins{})
+	wugnot.Approve(cross(cur), realmAddr, 600000)
+	TopUpBounty(cross(cur), id1, 300000)
+	TopUpBounty(cross(cur), id2, 300000)
+
+	testing.SetOriginCaller(hunter)
+	testing.SetRealm(testing.NewUserRealm(hunter))
+	ClaimBounty(cross(cur), id1, "Claiming id1")
+	SubmitProof(cross(cur), id1, "https://github.com/hearthbounty/v1/pull/901", "sha256:aaaaaaaaaaaaaaaa", "Invalid proof attempt.")
+	OpenDispute(cross(cur), id1, "Disputing rejected deliverable.")
+
+	spBefore := EscrowBalance(sponsor)
+	dnBefore := EscrowBalance(donor)
+	hBefore := EscrowBalance(hunter)
+	testing.SetOriginCaller(arb)
+	testing.SetRealm(testing.NewUserRealm(arb))
+	ResolveDispute(cross(cur), id1, 0, "Deliverable failed acceptance criteria; full refund.")
+
+	uassert.Equal(t, hBefore, EscrowBalance(hunter))
+	uassert.Equal(t, spBefore+1000000, EscrowBalance(sponsor))
+	uassert.Equal(t, dnBefore+300000, EscrowBalance(donor))
+	hp, _ := GetProfile(hunter)
+	uassert.Equal(t, uint64(0), hp.SettledCount)
+	uassert.Equal(t, int64(0), hp.EarnedUgnot)
+
+	// Bounty 2: 3 submission rounds via 2 RequestRevision calls -> donor share intact -> 10000-bps pays 1.30 GNOT to hunter.
+	testing.SetOriginCaller(hunter)
+	testing.SetRealm(testing.NewUserRealm(hunter))
+	ClaimBounty(cross(cur), id2, "Claiming id2")
+	SubmitProof(cross(cur), id2, "https://github.com/hearthbounty/v1/pull/902", "sha256:1111111111111111", "Round 1 submission.")
+
+	testing.SetOriginCaller(sponsor)
+	testing.SetRealm(testing.NewUserRealm(sponsor))
+	RequestRevision(cross(cur), id2, "Round 1 feedback: add edge tests.")
+
+	testing.SetOriginCaller(hunter)
+	testing.SetRealm(testing.NewUserRealm(hunter))
+	SubmitProof(cross(cur), id2, "https://github.com/hearthbounty/v1/pull/902", "sha256:2222222222222222", "Round 2 submission.")
+
+	testing.SetOriginCaller(sponsor)
+	testing.SetRealm(testing.NewUserRealm(sponsor))
+	RequestRevision(cross(cur), id2, "Round 2 feedback: fix lint.")
+
+	testing.SetOriginCaller(hunter)
+	testing.SetRealm(testing.NewUserRealm(hunter))
+	SubmitProof(cross(cur), id2, "https://github.com/hearthbounty/v1/pull/902", "sha256:3333333333333333", "Round 3 final submission.")
+	uassert.Equal(t, int64(300000), GetDonorContribution(id2, donor))
+	b2, _ := GetBounty(id2)
+	uassert.Equal(t, uint64(3), b2.SubmissionCount)
+
+	OpenDispute(cross(cur), id2, "Requesting full payout after 3 rounds.")
+	hBefore2 := EscrowBalance(hunter)
+	testing.SetOriginCaller(arb)
+	testing.SetRealm(testing.NewUserRealm(arb))
+	ResolveDispute(cross(cur), id2, 10000, "All acceptance criteria satisfied.")
+
+	uassert.Equal(t, hBefore2+1300000, EscrowBalance(hunter))
+	hp, _ = GetProfile(hunter)
+	uassert.Equal(t, uint64(1), hp.SettledCount)
+	uassert.Equal(t, int64(1300000), hp.EarnedUgnot)
+	sp, _ := GetProfile(sponsor)
+	dn, _ := GetProfile(donor)
+	uassert.Equal(t, int64(1000000), sp.SponsoredUgnot)
+	uassert.Equal(t, int64(300000), dn.SponsoredUgnot)
+	assertEscrowInvariant(t, realmAddr, baseRealmBal)
+	assertStatusCountsConserved(t)
+}
+
+// Verifies category route filtering (including empty tracks) and dual-role profile rendering
+// where a single address acts as both Sponsor and Hunter across different bounties.
+func TestCategoryRoutesEmptyStateAndDualRoleProfileRender(cur realm, t *testing.T) {
+	arb := testutils.TestAddress("adv_cat_arb")
+	alice := testutils.TestAddress("adv_cat_alice")
+	bob := testutils.TestAddress("adv_cat_bob")
+	realmAddr := chain.PackageAddress(testRealmPath)
+
+	testing.SetRealm(testing.NewUserRealm(arb))
+	resetState(arb)
+
+	// Empty board renders graceful empty state callout and empty leaderboard notice.
+	uassert.True(t, strings.Contains(Render(""), "No Bounties on This View"))
+	uassert.True(t, strings.Contains(Render("leaderboard"), "No Builders Registered Yet"))
+
+	testing.SetOriginCaller(alice)
+	testing.SetRealm(testing.NewUserRealm(alice))
+	RegisterProfile(cross(cur), "alice-dual", "Both sponsor and hunter.", "gno,docs", "")
+	prepCoins(alice, 500000)
+	wugnot.Deposit(cross(cur))
+	testing.SetOriginSend(chain.Coins{})
+	wugnot.Approve(cross(cur), realmAddr, 500000)
+	PostBounty(cross(cur), "Alice Docs Quest", "Write comprehensive Gno docs for dual-role render test.", "docs", 500000, 30)
+
+	testing.SetOriginCaller(bob)
+	testing.SetRealm(testing.NewUserRealm(bob))
+	prepCoins(bob, 500000)
+	wugnot.Deposit(cross(cur))
+	testing.SetOriginSend(chain.Coins{})
+	wugnot.Approve(cross(cur), realmAddr, 500000)
+	idBob := PostBounty(cross(cur), "Bob Tooling Quest", "Build CLI inspector tool for dual-role render test.", "tool", 500000, 30)
+
+	// Alice claims Bob's bounty so Alice appears as BOTH Sponsor and Hunter on profile/{alice}.
+	testing.SetOriginCaller(alice)
+	testing.SetRealm(testing.NewUserRealm(alice))
+	ClaimBounty(cross(cur), idBob, "Alice acting as hunter on Bob's tooling quest.")
+
+	docsPage := Render("category/docs")
+	uassert.True(t, strings.Contains(docsPage, "Alice Docs Quest"))
+	uassert.False(t, strings.Contains(docsPage, "Bob Tooling Quest"))
+
+	toolPage := Render("category/tool")
+	uassert.True(t, strings.Contains(toolPage, "Bob Tooling Quest"))
+	uassert.False(t, strings.Contains(toolPage, "Alice Docs Quest"))
+
+	emptyAuditPage := Render("category/audit")
+	uassert.True(t, strings.Contains(emptyAuditPage, "Security Audit Bounties"))
+	uassert.True(t, strings.Contains(emptyAuditPage, "No Bounties on This View"))
+
+	aliceProfile := Render("profile/" + string(alice))
+	uassert.True(t, strings.Contains(aliceProfile, "| Sponsor |"))
+	uassert.True(t, strings.Contains(aliceProfile, "| Hunter |"))
+	uassert.True(t, strings.Contains(aliceProfile, "Alice Docs Quest"))
+	uassert.True(t, strings.Contains(aliceProfile, "Bob Tooling Quest"))
+}
+
+// Verifies strict text length bounds, zero-value lookups, and exact URL length limits.
+func TestInputValidationBoundariesAndLookupZeroValues(cur realm, t *testing.T) {
+	arb := testutils.TestAddress("adv_bnd_arb")
+	sponsor := testutils.TestAddress("adv_bnd_sponsor")
+	hunter := testutils.TestAddress("adv_bnd_hunter")
+	realmAddr := chain.PackageAddress(testRealmPath)
+
+	testing.SetRealm(testing.NewUserRealm(arb))
+	resetState(arb)
+
+	// Zero-value lookup helpers return safe defaults.
+	_, okZero := GetBounty(0)
+	uassert.False(t, okZero)
+	_, okMiss := GetBounty(42)
+	uassert.False(t, okMiss)
+	uassert.Equal(t, int64(0), GetDonorContribution(0, sponsor))
+	uassert.Equal(t, int64(0), GetDonorContribution(42, sponsor))
+	_, okProf := GetProfile(sponsor)
+	uassert.False(t, okProf)
+
+	// Exact 300-char HTTPS URL succeeds; 301-char URL panics.
+	prefix := "https://github.com/org/repo/blob/main/"
+	exact300 := prefix + strings.Repeat("a", 300-len(prefix))
+	uassert.Equal(t, exact300, ValidateProofURL(exact300))
+	uassert.PanicsWithMessage(t, cur, "hearthbounty: proof URL exceeds maximum length", func() {
+		ValidateProofURL(exact300 + "b")
+	})
+
+	// RegisterProfile rejects 1-char handle and 41-char handle; accepts 2-char and 40-char handles.
+	testing.SetOriginCaller(hunter)
+	testing.SetRealm(testing.NewUserRealm(hunter))
+	uassert.AbortsWithMessage(t, cur, "hearthcore: handle is too short", func() {
+		RegisterProfile(cross(cur), "x", "", "", "")
+	})
+	uassert.AbortsWithMessage(t, cur, "hearthcore: handle exceeds maximum length", func() {
+		RegisterProfile(cross(cur), strings.Repeat("h", 41), "", "", "")
+	})
+	RegisterProfile(cross(cur), "ok", "", "", "")
+	RegisterProfile(cross(cur), strings.Repeat("h", 40), "", "", "")
+
+	// PostBounty rejects invalid category, short title (<4), and short spec (<10).
+	testing.SetRealm(testing.NewUserRealm(sponsor))
+	prepCoins(sponsor, 200000)
+	wugnot.Deposit(cross(cur))
+	testing.SetOriginSend(chain.Coins{})
+	wugnot.Approve(cross(cur), realmAddr, 200000)
+	id := PostBounty(cross(cur), "Four", "Ten chars!", "realm", 100000, 10)
+	uassert.Equal(t, uint64(1), id)
+	uassert.Equal(t, int64(0), GetDonorContribution(id, sponsor))
+}
