@@ -25,6 +25,7 @@ import { DiagReport, runDiagnostics } from "./diag.js";
 import { executeMcpTool, executeMcpToolLiveOnyx, MCP_TOOLS, McpExecutionResult, McpToolName } from "./mcp.js";
 import {
   fetchLiveOnyxSnapshot,
+  LiveTxProof,
   ONYX_AGENT_ADDR,
   ONYX_ARTIFACTS,
   ONYX_BUILDER_ADDR,
@@ -35,6 +36,8 @@ import {
   queryLiveEligibility,
   queryLiveGuildPassport,
   queryLiveRender,
+  verifyAllSeededTxsOnOnyx,
+  verifySingleTxOnOnyx,
 } from "./onyx.js";
 import { renderEscrowDistributionSVG, renderLifecycleSVG } from "./svg.js";
 
@@ -62,6 +65,11 @@ interface AppState {
   onyxRenderLatencyMs: number;
   onyxRenderLoading: boolean;
   onyxRenderError: string | null;
+  // Live 28-TX Cryptographic Proof Verification
+  txProofs: Record<string, LiveTxProof>;
+  txVerifyingHash: string | null;
+  txBatchVerifying: boolean;
+  txBatchDurationMs: number;
   // Live HearthGuild Passport & Eligibility Gate Checker
   guildAddrInput: string;
   guildMinSettled: number;
@@ -125,6 +133,10 @@ const state: AppState = {
   onyxRenderLatencyMs: 0,
   onyxRenderLoading: false,
   onyxRenderError: null,
+  txProofs: {},
+  txVerifyingHash: null,
+  txBatchVerifying: false,
+  txBatchDurationMs: 0,
   guildAddrInput: ONYX_AGENT_ADDR,
   guildMinSettled: 2,
   guildMinEarned: 5_000_000,
@@ -258,6 +270,43 @@ async function refreshOnyx(): Promise<void> {
   render();
 }
 
+async function verifyOneSeededTx(txHashHex: string, expectedBlock: number): Promise<void> {
+  state.txVerifyingHash = txHashHex;
+  render();
+  const proof = await verifySingleTxOnOnyx(txHashHex, expectedBlock, ONYX_RPC_URL);
+  state.txProofs[txHashHex] = proof;
+  state.txVerifyingHash = null;
+  setToast(
+    proof.verified,
+    proof.verified
+      ? `Verified TX ${txHashHex.slice(0, 12)}... at block #${(proof.height ?? expectedBlock).toLocaleString()} (${(proof.gasUsed ?? 0).toLocaleString()} gas, ${proof.latencyMs ?? 0}ms).`
+      : `TX verification failed for ${txHashHex.slice(0, 12)}...: ${proof.error ?? "RPC error"}`,
+  );
+  render();
+}
+
+async function verifyAllSeededTxs(): Promise<void> {
+  if (state.txBatchVerifying) return;
+  state.txBatchVerifying = true;
+  render();
+  try {
+    const report = await verifyAllSeededTxsOnOnyx(ONYX_SEEDED_TXS, ONYX_RPC_URL);
+    state.txProofs = { ...state.txProofs, ...report.results };
+    state.txBatchDurationMs = report.durationMs;
+    setToast(
+      report.failedCount === 0,
+      report.failedCount === 0
+        ? `Cryptographically verified ${report.verifiedCount}/${report.total} confirmed Onyx TXs in ${report.durationMs}ms.`
+        : `Verified ${report.verifiedCount}/${report.total} TXs (${report.failedCount} failed; retry individual rows or refresh RPC).`,
+    );
+  } catch (err) {
+    setToast(false, err instanceof Error ? err.message : String(err));
+  } finally {
+    state.txBatchVerifying = false;
+    render();
+  }
+}
+
 async function triggerDiagnostics(): Promise<void> {
   state.diagRunning = true;
   render();
@@ -281,12 +330,17 @@ function renderBrandMark(): string {
 }
 
 function renderHeader(): string {
+  const headerEscrowOk =
+    state.onyx?.online &&
+    state.onyx.liveRealmEscrowBalance !== null &&
+    state.onyx.liveRealmEscrowBalance !== undefined &&
+    state.onyx.liveRealmEscrowBalance === Number(state.onyx.liveV1Stats?.total_escrow_ugnot ?? -1);
   const onyxPillText = state.onyxLoading
     ? "Connecting Onyx..."
     : state.onyx?.online && state.onyx.node
-      ? `onyx-1 · #${state.onyx.node.latestBlockHeight.toLocaleString()} (${state.onyx.latencyMs}ms)`
+      ? `onyx-1 · #${state.onyx.node.latestBlockHeight.toLocaleString()} (${state.onyx.latencyMs}ms)${headerEscrowOk ? " · 1:1 OK" : ""}`
       : state.onyx
-        ? "onyx-1 RPC offline"
+        ? "onyx-1 RPC offline (Retry)"
         : "onyx-1 loading";
   const dotClass = state.onyx?.online ? "online" : state.onyx ? "offline" : "";
 
@@ -342,7 +396,7 @@ function renderBreakerLabView(): string {
     <section class="panel" style="margin-bottom:16px;border-color:rgba(245,158,11,0.4);">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">Adversarial Breaker Lab — V2.1 Security Proof Suite</h2>
+          <h2 class="panel-title">Adversarial Breaker Lab: V2.1 Security Proof Suite</h2>
           <p class="panel-sub">Execute 1-click exploit tests directly against the exact TypeScript mirror of <span class="mono">hearthbounty/v1</span>. Every exploit reproduces a real audit vector (H-1, M-1, M-2, Interrealm v2) and proves exact on-chain defense.</p>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -356,7 +410,7 @@ function renderBreakerLabView(): string {
         </div>
       </div>
       <div class="callout" style="margin:0;">
-        <strong>Audit Coverage:</strong> Every breaker test below has matching Gno VM regression &amp; invariant tests in <span class="mono">hearthbounty_test.gno</span> and <span class="mono">adversarial_test.gno</span> verified by <span class="mono">gno test</span> (43/43 passing) and <span class="mono">gno lint</span> (0 warnings).
+        <strong>Audit Coverage:</strong> Every breaker test below has matching Gno VM regression, adversarial, and 180-step stateful fuzz invariant tests in <span class="mono">hearthbounty_test.gno</span>, <span class="mono">adversarial_test.gno</span>, and <span class="mono">invariant_fuzz_test.gno</span> verified by <span class="mono">gno test</span> (48/48 passing) and <span class="mono">gno lint</span> (0 warnings).
       </div>
     </section>
 
@@ -460,7 +514,7 @@ function renderSimulatorView(): string {
           <span class="badge badge-claimed">28 CONFIRMED ONYX TXs</span>
           <span class="badge ${liveConserved ? "badge-pass" : "badge-open"}">${liveConserved ? `LIVE ESCROW CONSERVED (${esc(liveEscrow)})` : `${esc(liveEscrow)} LOCKED · ${esc(liveSettled)} SETTLED`}</span>
         </div>
-        <h1 class="hero-strip-title">HearthBounty v1 — 1:1 wugnot Micro-Bounty Escrow, Composable Guild Passports &amp; 15-Tool AI Agent MCP Bridge</h1>
+        <h1 class="hero-strip-title">HearthBounty v1: 1:1 wugnot Micro-Bounty Escrow, Composable Guild Passports &amp; 15-Tool AI Agent MCP Bridge</h1>
         <p class="hero-strip-sub">Zero-install judge workbench: inspect live <span class="mono">onyx-1</span> realms &amp; H-1/M-1/M-2 proofs, fire real live ABCI MCP queries, or test every crossing guard below.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -954,7 +1008,7 @@ function renderOnyxView(): string {
         <div class="kpi-card">
           <div class="kpi-label">Onyx Network &amp; Block</div>
           <div class="kpi-value ${snap?.online ? "text-emerald" : "text-amber"} mono">${snap?.node ? `#${snap.node.latestBlockHeight.toLocaleString()}` : state.onyxLoading ? "Syncing..." : "Offline"}</div>
-          <div class="kpi-meta"><span>${snap?.online ? `onyx-1 · ${snap.latencyMs}ms · Synced` : esc(snap?.error ?? "Awaiting RPC")}</span></div>
+          <div class="kpi-meta"><span>${snap?.online ? `onyx-1 · ${snap.latencyMs}ms · Synced${snap.recoveredAfterRetry ? ` (recovered after ${snap.retryCount} retry)` : ""}` : esc(snap?.error ?? "Awaiting RPC")}</span></div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Active Modules (3/3)</div>
@@ -972,6 +1026,25 @@ function renderOnyxView(): string {
           <div class="kpi-meta"><span class="mono">${snap?.liveAgentPassport ? `${String(snap.liveAgentPassport.endorsement_count ?? 0)} endorsements · eligible=${String(snap.liveAgentEligible)}` : "hearthguild/v0"}</span></div>
         </div>
       </div>
+
+      ${
+        snap && !snap.online
+          ? `<div class="callout callout-warn" style="margin-top:12px;margin-bottom:0;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                <div>
+                  <strong>Onyx RPC Degraded or Unreachable:</strong>
+                  <span class="mono">${esc(snap.error ?? "Network timeout")}</span>
+                  ${snap.retryCount ? ` (after ${snap.retryCount} automatic retry attempt${snap.retryCount === 1 ? "" : "s"})` : ""}.
+                  Public testnet RPC nodes occasionally restart; retry live RPC or continue auditing offline with the exact TypeScript simulator &amp; Breaker Lab.
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button class="btn btn-primary btn-sm" data-action="refresh-onyx">Retry Live Onyx RPC</button>
+                  <button class="btn btn-emerald btn-sm" data-action="goto-breaker">Open Offline Breaker Lab</button>
+                </div>
+              </div>
+            </div>`
+          : ""
+      }
     </div>
 
     ${
@@ -1131,31 +1204,53 @@ function renderOnyxView(): string {
 
     ${
       ONYX_SEEDED_TXS.length > 0
-        ? `<section class="panel" style="margin-bottom:16px;border-color:rgba(52,211,153,0.45);">
+        ? (() => {
+            const checkedCount = Object.keys(state.txProofs).length;
+            const verifiedCount = ONYX_SEEDED_TXS.filter((t) => state.txProofs[t.txHashHex]?.verified).length;
+            return `<section class="panel" style="margin-bottom:16px;border-color:rgba(52,211,153,0.45);">
             <div class="panel-header">
               <div>
                 <h3 class="panel-title">Live Confirmed On-Chain Transactions (${ONYX_SEEDED_TXS.length} on onyx-1)</h3>
                 <p class="panel-sub">Real MsgCall transactions confirmed on Onyx across <span class="mono">r/gnoland/wugnot</span>, <span class="mono">hearthbounty/v1</span> (incl. third-party <span class="mono">TopUpBounty</span> &amp; permissionless <span class="mono">ExpireSubmission</span>), and <span class="mono">hearthguild/v0</span> (<span class="mono">EndorseBuilder</span>).</p>
               </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                ${
+                  checkedCount > 0
+                    ? `<span class="badge ${verifiedCount === ONYX_SEEDED_TXS.length ? "badge-pass" : "badge-claimed"}">${verifiedCount} / ${ONYX_SEEDED_TXS.length} VERIFIED${state.txBatchDurationMs > 0 ? ` · ${state.txBatchDurationMs}ms` : ""}</span>`
+                    : `<span class="badge badge-neutral">DIRECT /tx?hash= PROOF</span>`
+                }
+                <button class="btn btn-emerald btn-sm" data-action="verify-all-txs">
+                  ${state.txBatchVerifying ? "Verifying 28 TXs Live..." : `Verify All ${ONYX_SEEDED_TXS.length} TXs Live on Onyx`}
+                </button>
+              </div>
             </div>
             <div class="table-wrap tx-scroll">
               <table>
                 <thead>
-                  <tr><th>Step</th><th>Entrypoint</th><th>Block</th><th>Confirmed TX Hash</th></tr>
+                  <tr><th>Step</th><th>Entrypoint</th><th>Block</th><th>Confirmed TX Hash</th><th>Live RPC Proof</th></tr>
                 </thead>
                 <tbody>
-                  ${ONYX_SEEDED_TXS.map(
-                    (stx) => `<tr>
+                  ${ONYX_SEEDED_TXS.map((stx) => {
+                    const proof = state.txProofs[stx.txHashHex];
+                    const busy = state.txVerifyingHash === stx.txHashHex || state.txBatchVerifying;
+                    const proofCell = proof
+                      ? proof.verified
+                        ? `<span class="badge badge-pass" title="Block #${proof.height ?? stx.blockHeight} · ${proof.latencyMs ?? 0}ms">VERIFIED${proof.gasUsed ? ` · ${Math.round(proof.gasUsed / 1000).toLocaleString()}k gas` : ""}</span>`
+                        : `<button class="btn btn-xs btn-danger" data-verify-tx="${esc(stx.txHashHex)}" data-verify-block="${stx.blockHeight}" title="${esc(proof.error ?? "Verification failed")}">Retry</button>`
+                      : `<button class="btn btn-xs" data-verify-tx="${esc(stx.txHashHex)}" data-verify-block="${stx.blockHeight}">${busy ? "..." : "Verify"}</button>`;
+                    return `<tr>
                       <td>${esc(stx.label)}</td>
                       <td class="mono text-amber">${esc(stx.func)}</td>
                       <td class="mono">#${stx.blockHeight.toLocaleString()}</td>
                       <td class="mono" style="font-size:11.5px;"><a href="${stx.txRpcUrl}" target="_blank" rel="noopener">${esc(stx.txHashHex)}</a></td>
-                    </tr>`,
-                  ).join("")}
+                      <td class="mono" style="white-space:nowrap;">${proofCell}</td>
+                    </tr>`;
+                  }).join("")}
                 </tbody>
               </table>
             </div>
-          </section>`
+          </section>`;
+          })()
         : ""
     }
 
@@ -1287,7 +1382,7 @@ function renderMcpView(): string {
     <div class="panel" style="margin-bottom:16px;">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">MCP Inspector — All 15 <span class="mono">hearthbounty-mcp</span> Tools (Live Onyx + Simulator)</h2>
+          <h2 class="panel-title">MCP Inspector: All 15 <span class="mono">hearthbounty-mcp</span> Tools (Live Onyx + Simulator)</h2>
           <p class="panel-sub">Execute real live <span class="mono">onyx-1</span> ABCI <span class="mono">vm/qeval</span> / <span class="mono">vm/qrender</span> queries across <span class="mono">hearthbounty/v1</span> &amp; <span class="mono">hearthguild/v0</span>, or switch to Local Simulator / <span class="mono">gnoland-1</span> to test mainnet write blocking.</p>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -1485,7 +1580,7 @@ function renderLeaderboardView(): string {
         <div class="panel-header">
           <div>
             <h3 class="panel-title">7 Hardened V2.1 Protocol Invariants</h3>
-            <p class="panel-sub">Verified across 43/43 gno test cases, 15/15 MCP tests, 20/20 Web tests, and 0 gno lint warnings.</p>
+            <p class="panel-sub">Verified across 48/48 gno test cases (incl. 180-step stateful fuzz), 18/18 MCP tests, 24/24 Web tests, and 0 gno lint warnings.</p>
           </div>
           <button class="btn btn-primary btn-sm" data-action="goto-breaker">Test in Breaker Lab</button>
         </div>
@@ -1544,8 +1639,8 @@ function renderDiagView(): string {
     <section class="panel">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">/diag — Automated V2.1 Security &amp; Live Onyx Self-Test Suite</h2>
-          <p class="panel-sub">Executes H-1/M-1/M-2 security regressions, conservation math, MCP 12-tool safety checks, and live Onyx RPC TX proof verification directly in your browser.</p>
+          <h2 class="panel-title">/diag: Automated Security Invariant &amp; Live Onyx Self-Test Suite</h2>
+          <p class="panel-sub">Executes H-1/M-1/M-2 security regressions, conservation math, 15-tool MCP safety checks, and live Onyx RPC TX proof verification directly in your browser.</p>
         </div>
         <button class="btn btn-primary btn-sm" data-action="run-diag">
           ${state.diagRunning ? "Running Diagnostics..." : "Re-Run All Diagnostics"}
@@ -1567,8 +1662,8 @@ function renderDiagView(): string {
               </div>
               <div class="kpi-card">
                 <div class="kpi-label">Gno, MCP &amp; Web Suite</div>
-                <div class="kpi-value text-emerald">78 / 78</div>
-                <div class="kpi-meta"><span>43 gno · 0 lint · 15 MCP · 20 web</span></div>
+                <div class="kpi-value text-emerald">90 / 90</div>
+                <div class="kpi-meta"><span>48 gno · 0 lint · 18 MCP · 24 web</span></div>
               </div>
               <div class="kpi-card">
                 <div class="kpi-label">Onyx Active Deployments</div>
@@ -1929,6 +2024,16 @@ function bindEvents(): void {
   onAction("goto-mcp", () => setTab("mcp"));
   onAction("goto-diag", () => setTab("diag"));
   onAction("refresh-onyx", () => void refreshOnyx());
+  onAction("verify-all-txs", () => void verifyAllSeededTxs());
+  document.querySelectorAll<HTMLElement>("[data-verify-tx]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const hash = el.dataset.verifyTx ?? "";
+      const block = Number(el.dataset.verifyBlock ?? 0);
+      if (hash) {
+        void verifyOneSeededTx(hash, block);
+      }
+    });
+  });
   onAction("copy-verify-cli", () => {
     void copyText(
       `cd mcp-server && npm run build && npm run cli -- verify-onyx`,

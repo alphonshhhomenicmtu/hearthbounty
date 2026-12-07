@@ -16,10 +16,37 @@ export interface PackageMeta {
   raw: string;
 }
 
+export interface TxProofResult {
+  verified: boolean;
+  height?: number;
+  gasUsed?: number;
+  gasWanted?: number;
+  hash?: string;
+  error?: string;
+}
+
 export interface RpcClientOptions {
   rpcUrl: string;
   timeoutMs?: number;
+  retries?: number;
+  retryDelayMs?: number;
   fetchImpl?: typeof fetch;
+}
+
+class NonRetryableHttpError extends Error {
+  constructor(status: number, url: string) {
+    super(`HTTP ${status} fetching ${url}`);
+    this.name = "NonRetryableHttpError";
+  }
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
@@ -87,11 +114,15 @@ export function quoteGnoExprString(value: string): string {
 export class GnoRpcClient {
   readonly rpcUrl: string;
   private readonly timeoutMs: number;
+  private readonly retries: number;
+  private readonly retryDelayMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: RpcClientOptions) {
     this.rpcUrl = normalizeRpcUrl(options.rpcUrl);
     this.timeoutMs = options.timeoutMs ?? 12_000;
+    this.retries = Math.max(0, Math.floor(options.retries ?? 2));
+    this.retryDelayMs = Math.max(0, Math.floor(options.retryDelayMs ?? 200));
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
@@ -218,17 +249,71 @@ export class GnoRpcClient {
     return decodeQEvalIntResult(raw);
   }
 
-  private async fetchJson<T>(url: string): Promise<T> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+  async getTxProof(txHashHex: string): Promise<TxProofResult> {
     try {
-      const resp = await this.fetchImpl(url, { signal: controller.signal });
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} fetching ${url}`);
+      const res = await this.fetchJson<{
+        result?: {
+          hash?: string;
+          height?: string;
+          tx_result?: {
+            ResponseBase?: { Error?: unknown };
+            GasWanted?: string;
+            GasUsed?: string;
+            gas_wanted?: string;
+            gas_used?: string;
+          };
+        };
+        error?: { message?: string; data?: string };
+      }>(`${this.rpcUrl}/tx?hash=${encodeURIComponent(txHashHex.trim())}`);
+
+      if (res.error || !res.result) {
+        return {
+          verified: false,
+          error: res.error?.message ?? res.error?.data ?? "TX not found",
+        };
       }
-      return (await resp.json()) as T;
-    } finally {
-      clearTimeout(timer);
+      const txr = res.result.tx_result;
+      const txErr = txr?.ResponseBase?.Error;
+      return {
+        verified: !txErr,
+        height: Number(res.result.height ?? 0),
+        gasUsed: Number(txr?.GasUsed ?? txr?.gas_used ?? 0),
+        gasWanted: Number(txr?.GasWanted ?? txr?.gas_wanted ?? 0),
+        hash: res.result.hash ?? txHashHex,
+        ...(txErr ? { error: typeof txErr === "string" ? txErr : JSON.stringify(txErr) } : {}),
+      };
+    } catch (err) {
+      return {
+        verified: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
+  }
+
+  private async fetchJson<T>(url: string): Promise<T> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= this.retries; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      try {
+        const resp = await this.fetchImpl(url, { signal: controller.signal });
+        if (!resp.ok) {
+          if (!isRetryableHttpStatus(resp.status)) {
+            throw new NonRetryableHttpError(resp.status, url);
+          }
+          throw new Error(`HTTP ${resp.status} fetching ${url}`);
+        }
+        return (await resp.json()) as T;
+      } catch (err) {
+        lastError = err;
+        if (err instanceof NonRetryableHttpError || attempt >= this.retries) {
+          throw err;
+        }
+        await sleepMs(this.retryDelayMs * (attempt + 1));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 }

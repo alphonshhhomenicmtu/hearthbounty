@@ -342,3 +342,40 @@ func TestJSONBuilderUnicodeAndSplitMonotonicity(t *testing.T) {
 		}
 	}
 }
+
+func TestComputeSplitPropertyFuzz(t *testing.T) {
+	// Deterministic 500-vector property fuzz across escrow amounts from 1 up to 1e12 wugnot
+	// and basis points from 0..10000 verifying exact conservation, bounds, and monotonicity.
+	state := uint64(0xC0FFEE20261207)
+	nextRand := func() uint64 {
+		state = state*6364136223846793005 + 1442695040888963407
+		return state
+	}
+
+	for i := 0; i < 500; i++ {
+		escrow := int64(1 + ((nextRand() >> 12) % 1000000000000))
+		bps1 := (nextRand() >> 16) % 10001
+		bps2 := (nextRand() >> 16) % 10001
+		if bps1 > bps2 {
+			bps1, bps2 = bps2, bps1
+		}
+
+		h1, s1 := ComputeSplit(escrow, bps1)
+		h2, s2 := ComputeSplit(escrow, bps2)
+
+		uassert.Equal(t, escrow, h1+s1)
+		uassert.Equal(t, escrow, h2+s2)
+		uassert.True(t, h1 >= 0 && h1 <= escrow)
+		uassert.True(t, s1 >= 0 && s1 <= escrow)
+		uassert.True(t, h1 <= h2)
+		uassert.True(t, s1 >= s2)
+
+		h0, s0 := ComputeSplit(escrow, 0)
+		uassert.Equal(t, int64(0), h0)
+		uassert.Equal(t, escrow, s0)
+
+		hMax, sMax := ComputeSplit(escrow, 10000)
+		uassert.Equal(t, escrow, hMax)
+		uassert.Equal(t, int64(0), sMax)
+	}
+}

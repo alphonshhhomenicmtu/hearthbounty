@@ -32,6 +32,8 @@ import {
   queryLiveEscrowBalance,
   queryLiveGuildPassport,
   queryLiveRender,
+  verifyAllSeededTxsOnOnyx,
+  verifySingleTxOnOnyx,
 } from "../src/onyx.js";
 import { renderEscrowDistributionSVG, renderLifecycleSVG } from "../src/svg.js";
 
@@ -598,12 +600,15 @@ test("Onyx RPC client verifies live multi-realm snapshot, queryLiveRender, and o
   const offlineFetch = (async () => {
     throw new Error("ECONNREFUSED");
   }) as typeof fetch;
-  const offlineSnap = await fetchLiveOnyxSnapshot("https://mock.onyx.local", offlineFetch);
+  const offlineSnap = await fetchLiveOnyxSnapshot("https://mock.onyx.local", offlineFetch, {
+    retries: 1,
+    retryDelayMs: 0,
+  });
   assert.equal(offlineSnap.online, false);
   assert.match(offlineSnap.error ?? "", /ECONNREFUSED/);
 });
 
-test("MCP browser emulator rejects invalid inputs, wrong statuses, and unknown chains across all 12 tools", async () => {
+test("MCP browser emulator rejects invalid inputs, wrong statuses, and unknown chains across all 15 tools", async () => {
   const realm = createSeededRealm();
   assert.throws(() => assertWritableChain("custom-chain"), /Safety block/);
 
@@ -882,4 +887,279 @@ test("Onyx snapshot fetches live realm escrow balance and HearthGuild eligibilit
   assert.equal(snap.liveRealmEscrowBalance, 9_000_000);
   assert.equal(snap.liveAgentEligible, true);
   assert.equal(snap.liveAgentPassport?.tier, "Journeyman");
+});
+
+test("Onyx RPC client retries transient 503 and network errors, records recovery, and fails fast on 404", async () => {
+  const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+  let statusAttempts = 0;
+  const flakyFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/status")) {
+      statusAttempts += 1;
+      if (statusAttempts === 1) return new Response("service unavailable", { status: 503 });
+      if (statusAttempts === 2) throw new Error("ECONNRESET");
+      return new Response(
+        JSON.stringify({
+          result: {
+            node_info: { network: "onyx-1", moniker: "recovered" },
+            sync_info: { latest_block_height: "1678500", latest_block_time: "2026-12-07T01:20:00Z", catching_up: false },
+          },
+        }),
+      );
+    }
+    if (url.includes("/tx?hash=")) {
+      const match = ONYX_ARTIFACTS.find((a) => url.includes(encodeURIComponent(a.txHashHex)));
+      return new Response(
+        JSON.stringify({
+          result: {
+            hash: match?.txHashHex ?? "0x0",
+            height: String(match?.expectedBlockHeight ?? 1),
+            tx_result: { GasUsed: String(match?.expectedGasUsed ?? 1), ResponseBase: {} },
+          },
+        }),
+      );
+    }
+    const parsed = new URL(url);
+    const decoded = Buffer.from((parsed.searchParams.get("data") ?? "").replace(/^0x/, ""), "hex").toString("utf8");
+    if (url.includes("qpkgmeta_json")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(JSON.stringify({ path: decoded, status: "live" })) } } } }));
+    }
+    if (decoded.includes("ExportStatsJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ total_bounties: 5, total_escrow_ugnot: 9_000_000 }))} string)`) } } } }));
+    }
+    if (decoded.includes("ExportBountiesJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ count: 5, bounties: [] }))} string)`) } } } }));
+    }
+    if (decoded.includes("EscrowBalance")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(9000000 int64)") } } } }));
+    }
+    if (decoded.includes("ExportPassportJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ found: true, tier: "Journeyman", endorsement_count: 2 }))} string)`) } } } }));
+    }
+    if (decoded.includes("CheckEligibility")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(true bool)") } } } }));
+    }
+    if (url.includes("qrender")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("# HearthGuild") } } } }));
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const snap = await fetchLiveOnyxSnapshot("https://mock.onyx.local", flakyFetch, { retries: 2, retryDelayMs: 0 });
+  assert.equal(snap.online, true);
+  assert.equal(statusAttempts, 3);
+  assert.equal(snap.recoveredAfterRetry, true);
+  assert.ok((snap.retryCount ?? 0) >= 2);
+
+  let notFoundAttempts = 0;
+  const fail404 = (async () => {
+    notFoundAttempts += 1;
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+  const offline404 = await fetchLiveOnyxSnapshot("https://mock.onyx.local", fail404, { retries: 2, retryDelayMs: 0 });
+  assert.equal(offline404.online, false);
+  assert.match(offline404.error ?? "", /HTTP 404/);
+  // /status fails fast on attempt 1 without retry loops (artifacts run in parallel Promise.all).
+  assert.equal(offline404.retryCount, 0);
+  assert.ok(notFoundAttempts >= 1);
+});
+
+test("verifySingleTxOnOnyx and verifyAllSeededTxsOnOnyx verify batches and detect block mismatches", async () => {
+  const sample = ONYX_SEEDED_TXS.slice(0, 4);
+  const batchFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const match = sample.find((s) => url.includes(encodeURIComponent(s.txHashHex)));
+    if (!match) return new Response(JSON.stringify({ error: { message: "not found" } }));
+    // Intentionally return a wrong height for item #2 to confirm mismatch detection.
+    const returnedHeight = match === sample[1] ? match.blockHeight + 99 : match.blockHeight;
+    return new Response(
+      JSON.stringify({
+        result: {
+          hash: match.txHashHex,
+          height: String(returnedHeight),
+          tx_result: { GasUsed: "4500000", GasWanted: "10000000", ResponseBase: {} },
+        },
+      }),
+    );
+  }) as typeof fetch;
+
+  const singleOk = await verifySingleTxOnOnyx(sample[0].txHashHex, sample[0].blockHeight, "https://mock.onyx", batchFetch, {
+    retries: 0,
+  });
+  assert.equal(singleOk.verified, true);
+  assert.equal(singleOk.blockMatches, true);
+  assert.equal(singleOk.gasUsed, 4_500_000);
+
+  const report = await verifyAllSeededTxsOnOnyx(sample, "https://mock.onyx", batchFetch, 2, { retries: 0 });
+  assert.equal(report.total, 4);
+  assert.equal(report.verifiedCount, 3);
+  assert.equal(report.failedCount, 1);
+  assert.equal(report.results[sample[1].txHashHex].verified, false);
+  assert.match(report.results[sample[1].txHashHex].error ?? "", /Expected block/);
+});
+
+test("HearthBountyRealm 100-step deterministic multi-actor fuzz maintains 100% escrow and profile invariants", () => {
+  const [sponsor, agent, builder, arbiter] = DEMO_ACTORS;
+  const actors = [sponsor.address, agent.address, builder.address];
+  const r = new HearthBountyRealm(arbiter.address, 2_000);
+  const perActor = 40_000_000;
+  for (const a of actors) r.balances.set(a, perActor);
+  r.balances.set(arbiter.address, 0);
+  const totalMinted = perActor * actors.length;
+
+  let seed = 0x5eed1207n;
+  const nextInt = (max: number) => {
+    seed = (seed * 6364136223846793005n + 1442695040888963407n) & 0xffffffffffffffffn;
+    return Number((seed >> 16n) % BigInt(max));
+  };
+
+  const assertInvariants = () => {
+    const st = r.getStats();
+    assert.equal(r.assertEscrowInvariant(), true);
+    const actorSum = actors.reduce((acc, a) => acc + r.getBalance(a), 0) + r.getBalance(arbiter.address);
+    assert.equal(actorSum + r.realmBankUgnot, totalMinted);
+    assert.equal(
+      st.open_count + st.claimed_count + st.submitted_count + st.disputed_count + st.settled_count + st.cancelled_count,
+      st.total_bounties,
+    );
+    let earnedSum = 0;
+    let sponsoredSum = 0;
+    for (const p of r.profiles.values()) {
+      earnedSum += p.earnedUgnot;
+      sponsoredSum += p.sponsoredUgnot;
+    }
+    assert.equal(earnedSum, st.total_settled_ugnot);
+    assert.equal(sponsoredSum, st.total_escrow_ugnot + st.total_settled_ugnot);
+  };
+
+  const ids: number[] = [];
+  const bpsPool = [0, 333, 3333, 5000, 6667, 10_000];
+  for (let step = 0; step < 100; step += 1) {
+    if (ids.length < 3 || (ids.length < 10 && nextInt(4) === 0)) {
+      const sp = actors[nextInt(actors.length)];
+      const amt = 100_000 + nextInt(250_000);
+      const id = r.postBounty(
+        { caller: sp, sentCoins: [{ denom: DENOM, amount: amt }] },
+        `TS Fuzz Quest #${step}`,
+        `Deterministic browser mirror fuzz specification for step ${step}.`,
+        "realm",
+        15,
+      );
+      ids.push(id);
+    } else {
+      const id = ids[nextInt(ids.length)];
+      const b = r.bounties.get(id)!;
+      if (b.status === "open") {
+        const action = nextInt(3);
+        if (action === 0) {
+          const donor = actors[nextInt(actors.length)];
+          r.topUpBounty({ caller: donor, sentCoins: [{ denom: DENOM, amount: 100_000 + nextInt(100_000) }] }, id);
+        } else if (action === 1) {
+          const cand = actors.find((a) => a !== b.sponsor && r.getDonorContribution(id, a) === 0);
+          if (cand) r.claimBounty({ caller: cand }, id, "TS fuzz claim");
+        } else {
+          r.cancelBounty({ caller: b.sponsor }, id);
+        }
+      } else if (b.status === "claimed") {
+        if (nextInt(3) === 0) {
+          r.releaseExpiredClaim({ caller: b.claimant }, id);
+        } else {
+          r.submitProof(
+            { caller: b.claimant },
+            id,
+            `https://github.com/hearthbounty/v1/pull/${step + 1}`,
+            "sha256:0123456789abcdef",
+            `Fuzz proof ${step}.`,
+          );
+        }
+      } else if (b.status === "submitted") {
+        const sub = nextInt(4);
+        if (sub === 0) {
+          r.requestRevision({ caller: b.sponsor }, id, "Add more fuzz assertions.");
+        } else if (sub === 1) {
+          r.approveAndSettle({ caller: b.sponsor }, id, 5, "Approved.");
+        } else if (sub === 2) {
+          r.advanceBlocks(b.deadlineBlocks);
+          r.expireSubmission({ caller: actors[0] }, id);
+        } else {
+          r.openDispute({ caller: b.claimant }, id, "Disputing fuzz quest.");
+        }
+      } else if (b.status === "disputed") {
+        if (nextInt(2) === 0) {
+          r.resolveDispute({ caller: arbiter.address }, id, bpsPool[nextInt(bpsPool.length)], "Split resolved.");
+        } else {
+          r.advanceBlocks(b.deadlineBlocks);
+          r.expireDispute({ caller: actors[0] }, id);
+        }
+      }
+    }
+    assertInvariants();
+  }
+});
+
+test("runDiagnostics completes all 11/11 checks cleanly when Onyx RPC recovers after transient 503", async () => {
+  const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+  let firstStatus = true;
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/status")) {
+      if (firstStatus) {
+        firstStatus = false;
+        return new Response("transient gateway", { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          result: {
+            node_info: { network: "onyx-1", moniker: "diag-rpc" },
+            sync_info: { latest_block_height: "1678550", latest_block_time: "2026-12-07T01:22:00Z", catching_up: false },
+          },
+        }),
+      );
+    }
+    if (url.includes("/tx?hash=")) {
+      const match = ONYX_ARTIFACTS.find((a) => url.includes(encodeURIComponent(a.txHashHex)));
+      return new Response(
+        JSON.stringify({
+          result: {
+            hash: match?.txHashHex ?? "0x0",
+            height: String(match?.expectedBlockHeight ?? 1),
+            tx_result: { GasUsed: String(match?.expectedGasUsed ?? 1), ResponseBase: {} },
+          },
+        }),
+      );
+    }
+    const parsed = new URL(url);
+    const decoded = Buffer.from((parsed.searchParams.get("data") ?? "").replace(/^0x/, ""), "hex").toString("utf8");
+    if (url.includes("qpkgmeta_json")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(JSON.stringify({ path: decoded, status: "live" })) } } } }));
+    }
+    if (decoded.includes("ExportStatsJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ total_bounties: 5, total_escrow_ugnot: 9_000_000 }))} string)`) } } } }));
+    }
+    if (decoded.includes("ExportBountiesJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ count: 5, bounties: [] }))} string)`) } } } }));
+    }
+    if (decoded.includes("EscrowBalance")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(9000000 int64)") } } } }));
+    }
+    if (decoded.includes("ExportPassportJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ found: true, tier: "Journeyman", endorsement_count: 2 }))} string)`) } } } }));
+    }
+    if (decoded.includes("CheckEligibility")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(true bool)") } } } }));
+    }
+    if (url.includes("qrender")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("# HearthGuild") } } } }));
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const rep = await runDiagnostics({
+    rpcUrl: "https://mock.onyx.local",
+    fetchImpl: mockFetch,
+    retryOptions: { retries: 2, retryDelayMs: 0 },
+  });
+  assert.equal(rep.total, 11);
+  assert.equal(rep.passed, 11);
+  assert.equal(rep.failed, 0);
 });

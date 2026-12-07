@@ -315,13 +315,31 @@ export interface LiveTxProof {
   gasUsed?: number;
   gasWanted?: number;
   hash?: string;
+  blockMatches?: boolean;
+  latencyMs?: number;
   error?: string;
+}
+
+export interface RpcRetryOptions {
+  timeoutMs?: number;
+  retries?: number;
+  retryDelayMs?: number;
+}
+
+export interface SeededTxBatchReport {
+  total: number;
+  verifiedCount: number;
+  failedCount: number;
+  durationMs: number;
+  results: Record<string, LiveTxProof>;
 }
 
 export interface OnyxSnapshot {
   fetchedAt: string;
   latencyMs: number;
   online: boolean;
+  retryCount?: number;
+  recoveredAfterRetry?: boolean;
   error?: string;
   node?: {
     network: string;
@@ -339,6 +357,22 @@ export interface OnyxSnapshot {
   liveAgentPassport?: Record<string, unknown> | null;
   liveAgentEligible?: boolean | null;
   liveGuildRenderPreview?: string | null;
+}
+
+class NonRetryableHttpError extends Error {
+  constructor(status: number) {
+    super(`HTTP ${status}`);
+    this.name = "NonRetryableHttpError";
+  }
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function utf8ToHex(str: string): string {
@@ -362,18 +396,37 @@ async function fetchJsonWithTimeout<T>(
   url: string,
   timeoutMs = 8_000,
   fetchImpl: typeof fetch = fetch,
+  retryOpts?: RpcRetryOptions & { onRetry?: () => void },
 ): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const resp = await fetchImpl(url, { signal: controller.signal });
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
+  const effectiveTimeout = retryOpts?.timeoutMs ?? timeoutMs;
+  const maxRetries = Math.max(0, Math.floor(retryOpts?.retries ?? 2));
+  const baseDelay = Math.max(0, Math.floor(retryOpts?.retryDelayMs ?? 250));
+  let lastErr: unknown;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+    try {
+      const resp = await fetchImpl(url, { signal: controller.signal });
+      if (!resp.ok) {
+        if (!isRetryableHttpStatus(resp.status)) {
+          throw new NonRetryableHttpError(resp.status);
+        }
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      return (await resp.json()) as T;
+    } catch (err) {
+      lastErr = err;
+      if (err instanceof NonRetryableHttpError || attempt >= maxRetries) {
+        throw err;
+      }
+      retryOpts?.onRetry?.();
+      await sleepMs(baseDelay * (attempt + 1));
+    } finally {
+      clearTimeout(timer);
     }
-    return (await resp.json()) as T;
-  } finally {
-    clearTimeout(timer);
   }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
 export async function queryOnyxAbci(
@@ -381,6 +434,7 @@ export async function queryOnyxAbci(
   data: string,
   rpcUrl = ONYX_RPC_URL,
   fetchImpl: typeof fetch = fetch,
+  retryOpts?: RpcRetryOptions & { onRetry?: () => void },
 ): Promise<string> {
   const qs = new URLSearchParams({
     path: `"${path}"`,
@@ -396,7 +450,7 @@ export async function queryOnyxAbci(
       };
     };
     error?: { message?: string; data?: string };
-  }>(`${rpcUrl}/abci_query?${qs.toString()}`, 8_000, fetchImpl);
+  }>(`${rpcUrl}/abci_query?${qs.toString()}`, 8_000, fetchImpl, retryOpts);
 
   if (res.error) {
     throw new Error(res.error.message ?? res.error.data ?? "ABCI error");
@@ -417,10 +471,11 @@ export async function queryLiveRender(
   subPath = "",
   rpcUrl = ONYX_RPC_URL,
   fetchImpl: typeof fetch = fetch,
+  retryOpts?: RpcRetryOptions,
 ): Promise<{ pkgPath: string; subPath: string; markdown: string; latencyMs: number }> {
   const start = Date.now();
   const cleanSub = subPath.trim().replace(/^\/+/, "");
-  const markdown = await queryOnyxAbci("vm/qrender", `${pkgPath}:${cleanSub}`, rpcUrl, fetchImpl);
+  const markdown = await queryOnyxAbci("vm/qrender", `${pkgPath}:${cleanSub}`, rpcUrl, fetchImpl, retryOpts);
   return {
     pkgPath,
     subPath: cleanSub,
@@ -433,9 +488,10 @@ async function queryPkgMeta(
   pkgPath: string,
   rpcUrl = ONYX_RPC_URL,
   fetchImpl: typeof fetch = fetch,
+  retryOpts?: RpcRetryOptions & { onRetry?: () => void },
 ): Promise<LivePkgMeta> {
   try {
-    const raw = await queryOnyxAbci("vm/qpkgmeta_json", pkgPath, rpcUrl, fetchImpl);
+    const raw = await queryOnyxAbci("vm/qpkgmeta_json", pkgPath, rpcUrl, fetchImpl, retryOpts);
     if (!raw) {
       return { path: pkgPath, status: "absent" };
     }
@@ -467,11 +523,14 @@ async function queryPkgMeta(
   }
 }
 
-async function queryTxProof(
+export async function verifySingleTxOnOnyx(
   txHashHex: string,
+  expectedBlockHeight?: number,
   rpcUrl = ONYX_RPC_URL,
   fetchImpl: typeof fetch = fetch,
+  retryOpts?: RpcRetryOptions & { onRetry?: () => void },
 ): Promise<LiveTxProof> {
+  const started = Date.now();
   try {
     const res = await fetchJsonWithTimeout<{
       result?: {
@@ -486,30 +545,87 @@ async function queryTxProof(
         };
       };
       error?: { message?: string; data?: string };
-    }>(`${rpcUrl}/tx?hash=${encodeURIComponent(txHashHex)}`, 8_000, fetchImpl);
+    }>(`${rpcUrl}/tx?hash=${encodeURIComponent(txHashHex)}`, 8_000, fetchImpl, retryOpts);
 
     if (res.error || !res.result) {
       return {
         verified: false,
+        latencyMs: Date.now() - started,
         error: res.error?.message ?? res.error?.data ?? "TX not found",
       };
     }
     const txr = res.result.tx_result;
     const txErr = txr?.ResponseBase?.Error;
+    const height = Number(res.result.height ?? 0);
+    const blockMatches = expectedBlockHeight !== undefined ? height === expectedBlockHeight : true;
     return {
-      verified: !txErr,
-      height: Number(res.result.height ?? 0),
+      verified: !txErr && blockMatches,
+      height,
       gasUsed: Number(txr?.GasUsed ?? txr?.gas_used ?? 0),
       gasWanted: Number(txr?.GasWanted ?? txr?.gas_wanted ?? 0),
       hash: res.result.hash ?? txHashHex,
-      ...(txErr ? { error: JSON.stringify(txErr) } : {}),
+      blockMatches,
+      latencyMs: Date.now() - started,
+      ...(txErr
+        ? { error: typeof txErr === "string" ? txErr : JSON.stringify(txErr) }
+        : !blockMatches
+          ? { error: `Expected block #${expectedBlockHeight}, got #${height}` }
+          : {}),
     };
   } catch (err) {
     return {
       verified: false,
+      latencyMs: Date.now() - started,
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+export async function verifyAllSeededTxsOnOnyx(
+  txs: SeededTxSpec[] = ONYX_SEEDED_TXS,
+  rpcUrl = ONYX_RPC_URL,
+  fetchImpl: typeof fetch = fetch,
+  concurrency = 6,
+  retryOpts?: RpcRetryOptions,
+): Promise<SeededTxBatchReport> {
+  const started = Date.now();
+  const safeConc = Math.max(1, Math.min(12, Math.floor(concurrency)));
+  const results: Record<string, LiveTxProof> = {};
+  let verifiedCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < txs.length; i += safeConc) {
+    const batch = txs.slice(i, i + safeConc);
+    const proofs = await Promise.all(
+      batch.map((t) => verifySingleTxOnOnyx(t.txHashHex, t.blockHeight, rpcUrl, fetchImpl, retryOpts)),
+    );
+    batch.forEach((t, idx) => {
+      const proof = proofs[idx];
+      results[t.txHashHex] = proof;
+      if (proof.verified) {
+        verifiedCount += 1;
+      } else {
+        failedCount += 1;
+      }
+    });
+  }
+
+  return {
+    total: txs.length,
+    verifiedCount,
+    failedCount,
+    durationMs: Date.now() - started,
+    results,
+  };
+}
+
+async function queryTxProof(
+  txHashHex: string,
+  rpcUrl = ONYX_RPC_URL,
+  fetchImpl: typeof fetch = fetch,
+  retryOpts?: RpcRetryOptions & { onRetry?: () => void },
+): Promise<LiveTxProof> {
+  return verifySingleTxOnOnyx(txHashHex, undefined, rpcUrl, fetchImpl, retryOpts);
 }
 
 export function decodeQEvalString(raw: string): string {
@@ -589,10 +705,18 @@ export async function queryLiveEligibility(
 export async function fetchLiveOnyxSnapshot(
   rpcUrl = ONYX_RPC_URL,
   fetchImpl: typeof fetch = fetch,
+  retryOpts?: RpcRetryOptions,
 ): Promise<OnyxSnapshot> {
   const start = Date.now();
   const emptyMetas = {} as Record<DeploymentArtifactSpec["id"], LivePkgMeta>;
   const emptyTxs = {} as Record<DeploymentArtifactSpec["id"], LiveTxProof>;
+  let retryCount = 0;
+  const trackedRetry = {
+    ...retryOpts,
+    onRetry: () => {
+      retryCount += 1;
+    },
+  };
 
   try {
     const [statusRes, metaList, txList] = await Promise.all([
@@ -605,9 +729,9 @@ export async function fetchLiveOnyxSnapshot(
             catching_up?: boolean;
           };
         };
-      }>(`${rpcUrl}/status`, 8_000, fetchImpl),
-      Promise.all(ONYX_ARTIFACTS.map((a) => queryPkgMeta(a.pkgPath, rpcUrl, fetchImpl))),
-      Promise.all(ONYX_ARTIFACTS.map((a) => queryTxProof(a.txHashHex, rpcUrl, fetchImpl))),
+      }>(`${rpcUrl}/status`, 8_000, fetchImpl, trackedRetry),
+      Promise.all(ONYX_ARTIFACTS.map((a) => queryPkgMeta(a.pkgPath, rpcUrl, fetchImpl, trackedRetry))),
+      Promise.all(ONYX_ARTIFACTS.map((a) => queryTxProof(a.txHashHex, rpcUrl, fetchImpl, trackedRetry))),
     ]);
 
     ONYX_ARTIFACTS.forEach((a, i) => {
@@ -625,10 +749,10 @@ export async function fetchLiveOnyxSnapshot(
     if (emptyMetas.v1?.status === "live") {
       try {
         const [statsRaw, bountiesRaw, lbRaw, balRaw] = await Promise.all([
-          queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.ExportStatsJSON()`, rpcUrl, fetchImpl),
-          queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.ExportBountiesJSON("", "", 0, 10)`, rpcUrl, fetchImpl),
-          queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.ExportLeaderboardJSON(10)`, rpcUrl, fetchImpl).catch(() => ""),
-          queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.EscrowBalance(${JSON.stringify(REALM_ESCROW_ADDRESS)})`, rpcUrl, fetchImpl).catch(() => ""),
+          queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.ExportStatsJSON()`, rpcUrl, fetchImpl, trackedRetry),
+          queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.ExportBountiesJSON("", "", 0, 10)`, rpcUrl, fetchImpl, trackedRetry),
+          queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.ExportLeaderboardJSON(10)`, rpcUrl, fetchImpl, trackedRetry).catch(() => ""),
+          queryOnyxAbci("vm/qeval", `${REALM_PKG_PATH}.EscrowBalance(${JSON.stringify(REALM_ESCROW_ADDRESS)})`, rpcUrl, fetchImpl, trackedRetry).catch(() => ""),
         ]);
         liveV1Stats = JSON.parse(decodeQEvalString(statsRaw)) as Record<string, unknown>;
         liveV1Bounties = JSON.parse(decodeQEvalString(bountiesRaw)) as Record<string, unknown>;
@@ -649,9 +773,9 @@ export async function fetchLiveOnyxSnapshot(
     if (emptyMetas.guild?.status === "live") {
       try {
         const [rendered, passRaw, eligRaw] = await Promise.all([
-          queryOnyxAbci("vm/qrender", `${GUILD_PKG_PATH}:`, rpcUrl, fetchImpl),
-          queryOnyxAbci("vm/qeval", `${GUILD_PKG_PATH}.ExportPassportJSON(${JSON.stringify(ONYX_AGENT_ADDR)})`, rpcUrl, fetchImpl).catch(() => ""),
-          queryOnyxAbci("vm/qeval", `${GUILD_PKG_PATH}.CheckEligibility(${JSON.stringify(ONYX_AGENT_ADDR)}, 2, 5000000)`, rpcUrl, fetchImpl).catch(() => ""),
+          queryOnyxAbci("vm/qrender", `${GUILD_PKG_PATH}:`, rpcUrl, fetchImpl, trackedRetry),
+          queryOnyxAbci("vm/qeval", `${GUILD_PKG_PATH}.ExportPassportJSON(${JSON.stringify(ONYX_AGENT_ADDR)})`, rpcUrl, fetchImpl, trackedRetry).catch(() => ""),
+          queryOnyxAbci("vm/qeval", `${GUILD_PKG_PATH}.CheckEligibility(${JSON.stringify(ONYX_AGENT_ADDR)}, 2, 5000000)`, rpcUrl, fetchImpl, trackedRetry).catch(() => ""),
         ]);
         liveGuildRenderPreview = rendered.slice(0, 720);
         if (passRaw) {
@@ -669,6 +793,8 @@ export async function fetchLiveOnyxSnapshot(
       fetchedAt: new Date().toISOString(),
       latencyMs: Date.now() - start,
       online: true,
+      retryCount,
+      recoveredAfterRetry: retryCount > 0,
       node: {
         network: info?.network ?? ONYX_CHAIN_ID,
         moniker: info?.moniker ?? "onyx-rpc",
@@ -691,6 +817,8 @@ export async function fetchLiveOnyxSnapshot(
       fetchedAt: new Date().toISOString(),
       latencyMs: Date.now() - start,
       online: false,
+      retryCount,
+      recoveredAfterRetry: false,
       error: err instanceof Error ? err.message : String(err),
       metas: emptyMetas,
       txs: emptyTxs,

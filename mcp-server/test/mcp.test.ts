@@ -746,3 +746,154 @@ test("verifyOnyxHealth confirms 3-module liveness and exact EscrowBalance conser
   assert.equal(driftReport.verified, false);
   assert.equal(driftReport.escrowAudit.escrowInvariantOk, false);
 });
+
+test("GnoRpcClient retries transient 503 and network errors and fails fast on 404", async () => {
+  let transientCalls = 0;
+  const flakyFetch = (async () => {
+    transientCalls += 1;
+    if (transientCalls === 1) {
+      return new Response("bad gateway", { status: 503 });
+    }
+    if (transientCalls === 2) {
+      throw new Error("ECONNRESET");
+    }
+    return new Response(
+      JSON.stringify({
+        result: {
+          node_info: { network: "onyx-1", moniker: "recovered-rpc" },
+          sync_info: { latest_block_height: "1678500", latest_block_time: "2026-12-07T01:00:00Z", catching_up: false },
+        },
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+
+  const retryingRpc = new GnoRpcClient({
+    rpcUrl: "https://mock.onyx.local",
+    retries: 2,
+    retryDelayMs: 0,
+    fetchImpl: flakyFetch,
+  });
+  const status = await retryingRpc.getStatus();
+  assert.equal(transientCalls, 3);
+  assert.equal(status.network, "onyx-1");
+  assert.equal(status.latestBlockHeight, 1_678_500);
+
+  let notFoundCalls = 0;
+  const fastFailRpc = new GnoRpcClient({
+    rpcUrl: "https://mock.onyx.local",
+    retries: 2,
+    retryDelayMs: 0,
+    fetchImpl: (async () => {
+      notFoundCalls += 1;
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch,
+  });
+  await assert.rejects(() => fastFailRpc.getStatus(), /HTTP 404/);
+  assert.equal(notFoundCalls, 1);
+});
+
+test("GnoRpcClient.getTxProof verifies confirmed TXs and surfaces failed or missing TXs", async () => {
+  const txFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("0xOK")) {
+      return new Response(
+        JSON.stringify({
+          result: {
+            hash: "0xOK",
+            height: "1493900",
+            tx_result: { GasUsed: "4200000", GasWanted: "10000000", ResponseBase: {} },
+          },
+        }),
+      );
+    }
+    if (url.includes("0xFAIL")) {
+      return new Response(
+        JSON.stringify({
+          result: {
+            hash: "0xFAIL",
+            height: "1493901",
+            tx_result: { GasUsed: "1200000", ResponseBase: { Error: "out of gas" } },
+          },
+        }),
+      );
+    }
+    return new Response(JSON.stringify({ error: { message: "tx not found" } }));
+  }) as typeof fetch;
+
+  const rpc = new GnoRpcClient({ rpcUrl: "https://mock.onyx.local", retries: 0, fetchImpl: txFetch });
+
+  const ok = await rpc.getTxProof("0xOK");
+  assert.equal(ok.verified, true);
+  assert.equal(ok.height, 1_493_900);
+  assert.equal(ok.gasUsed, 4_200_000);
+
+  const failed = await rpc.getTxProof("0xFAIL");
+  assert.equal(failed.verified, false);
+  assert.match(failed.error ?? "", /out of gas/);
+
+  const missing = await rpc.getTxProof("0xMISSING");
+  assert.equal(missing.verified, false);
+  assert.match(missing.error ?? "", /tx not found/);
+});
+
+test("verifyOnyxHealth flags inert or absent modules as unverified even when escrow matches", async () => {
+  const inertFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/status")) {
+      return new Response(
+        JSON.stringify({
+          result: {
+            node_info: { network: "onyx-1", moniker: "rpc" },
+            sync_info: { latest_block_height: "1678500", latest_block_time: "2026-12-07T01:00:00Z", catching_up: false },
+          },
+        }),
+      );
+    }
+    const parsed = new URL(url);
+    const decoded = Buffer.from((parsed.searchParams.get("data") ?? "").replace(/^0x/, ""), "hex").toString("utf8");
+    if (url.includes("qpkgmeta_json")) {
+      const status = decoded.includes("hearthguild") ? "inert" : "live";
+      return new Response(JSON.stringify(encodeAbciString(JSON.stringify({ status }))));
+    }
+    if (decoded.includes("ExportStatsJSON")) {
+      return new Response(
+        JSON.stringify(
+          encodeQEvalString(
+            JSON.stringify({
+              realm_path: SAMPLE_CONFIG.realmPath,
+              escrow_address: DEFAULT_V1_REALM_ADDRESS,
+              arbiter: "g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4",
+              chain_height: 1678500,
+              total_bounties: 5,
+              open_count: 1,
+              claimed_count: 1,
+              submitted_count: 1,
+              disputed_count: 0,
+              settled_count: 2,
+              cancelled_count: 0,
+              profile_count: 3,
+              agent_count: 1,
+              total_escrow_ugnot: 9_000_000,
+              total_settled_ugnot: 5_500_000,
+              total_refund_ugnot: 0,
+            }),
+          ),
+        ),
+      );
+    }
+    if (decoded.includes("EscrowBalance")) {
+      return new Response(JSON.stringify(encodeAbciString("(9000000 int64)")));
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const tools = new HearthToolbox(
+    new GnoRpcClient({ rpcUrl: SAMPLE_CONFIG.rpcUrl, retries: 0, fetchImpl: inertFetch }),
+    SAMPLE_CONFIG,
+  );
+  const report = await tools.verifyOnyxHealth();
+  assert.equal(report.escrowAudit.escrowInvariantOk, true);
+  assert.equal(report.modules.hearthguildV0.status, "inert");
+  assert.equal(report.verified, false);
+});

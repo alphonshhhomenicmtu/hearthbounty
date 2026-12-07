@@ -270,3 +270,83 @@ func TestGuildHomeEndorsementRenderCapAt25(cur realm, t *testing.T) {
 	uassert.True(t, rowCount <= 25, "expected <= 25 rendered rows")
 	uassert.True(t, rowCount > 0, "expected rendered endorsement rows")
 }
+
+func TestHearthGuildCrossRealmEligibilityMonotonicityAndAccounting(cur realm, t *testing.T) {
+	sponsor := testutils.TestAddress("guild_mono_sp")
+	hunter := testutils.TestAddress("guild_mono_hunter")
+	peer1 := testutils.TestAddress("guild_mono_p1")
+	peer2 := testutils.TestAddress("guild_mono_p2")
+	bystander := testutils.TestAddress("guild_mono_by")
+	wugnotAddr := chain.PackageAddress("gno.land/r/gnoland/wugnot")
+	bountyRealmAddr := hearthbounty.EscrowRealmAddress()
+
+	testing.SetRealm(testing.NewUserRealm(hunter))
+	hearthbounty.RegisterProfile(cross(cur), "mono-smith", "Cross-realm monotonicity test builder", "gno,escrow", "mcp://mono.local")
+
+	// Start with 0 settled / 0 earned: only (0,0) passes; (1,0) and (0,1) fail.
+	uassert.True(t, CheckEligibility(hunter, 0, 0))
+	uassert.False(t, CheckEligibility(hunter, 1, 0))
+	uassert.False(t, CheckEligibility(hunter, 0, 1))
+
+	// Fund 3 bounties on upstream hearthbounty/v1:
+	// bCancel (cancelled), bSettle (1.20 GNOT normal settle), bSplit (0.80 GNOT 50/50 ExpireDispute = +0.40 GNOT).
+	testing.SetRealm(testing.NewUserRealm(sponsor))
+	testing.SetOriginCaller(sponsor)
+	testing.SetOriginSend(chain.Coins{{Denom: "ugnot", Amount: 3000000}})
+	testing.IssueCoins(wugnotAddr, chain.Coins{{Denom: "ugnot", Amount: 3000000}})
+	wugnot.Deposit(cross(cur))
+	testing.SetOriginSend(chain.Coins{})
+	wugnot.Approve(cross(cur), bountyRealmAddr, 3000000)
+
+	bCancel := hearthbounty.PostBounty(cross(cur), "Guild Mono Cancel", "Cancelled bounty must never unlock eligibility.", "docs", 1000000, 15)
+	bSettle := hearthbounty.PostBounty(cross(cur), "Guild Mono Settle", "Settled bounty unlocks 1 settled / 1.20 GNOT.", "realm", 1200000, 15)
+	bSplit := hearthbounty.PostBounty(cross(cur), "Guild Mono Split", "50/50 ExpireDispute adds +1 settled and +0.40 GNOT.", "audit", 800000, 15)
+
+	// Cancel bCancel -> hunter stays ineligible.
+	hearthbounty.CancelBounty(cross(cur), bCancel)
+	uassert.False(t, CheckEligibility(hunter, 1, 100000))
+
+	// Settle bSettle (1.20 GNOT).
+	testing.SetOriginCaller(hunter)
+	testing.SetRealm(testing.NewUserRealm(hunter))
+	hearthbounty.ClaimBounty(cross(cur), bSettle, "Claiming bSettle")
+	hearthbounty.SubmitProof(cross(cur), bSettle, "https://github.com/hearthbounty/v1/pull/970", "sha256:1234567890abcdef", "Proof for bSettle.")
+
+	testing.SetOriginCaller(sponsor)
+	testing.SetRealm(testing.NewUserRealm(sponsor))
+	hearthbounty.ApproveAndSettle(cross(cur), bSettle, 5, "Clean settlement.")
+
+	uassert.True(t, CheckEligibility(hunter, 1, 1200000))
+	uassert.False(t, CheckEligibility(hunter, 1, 1200001))
+	uassert.False(t, CheckEligibility(hunter, 2, 1200000))
+
+	// Dispute + permissionless 50/50 ExpireDispute on bSplit (+0.40 GNOT -> 1.60 GNOT total, 2 settled).
+	testing.SetOriginCaller(hunter)
+	testing.SetRealm(testing.NewUserRealm(hunter))
+	hearthbounty.ClaimBounty(cross(cur), bSplit, "Claiming bSplit")
+	hearthbounty.SubmitProof(cross(cur), bSplit, "https://github.com/hearthbounty/v1/pull/971", "sha256:fedcba0987654321", "Proof for bSplit.")
+	hearthbounty.OpenDispute(cross(cur), bSplit, "Opening dispute for monotonicity check.")
+
+	testing.SkipHeights(15)
+	testing.SetOriginCaller(bystander)
+	testing.SetRealm(testing.NewUserRealm(bystander))
+	hearthbounty.ExpireDispute(cross(cur), bSplit)
+
+	// Exact monotonic boundary flip at (2, 1600000).
+	uassert.True(t, CheckEligibility(hunter, 2, 1600000))
+	uassert.False(t, CheckEligibility(hunter, 2, 1600001))
+	uassert.False(t, CheckEligibility(hunter, 3, 1600000))
+
+	// Peer endorsements increment deterministically and match ExportPassportJSON.
+	testing.SetRealm(testing.NewUserRealm(peer1))
+	EndorseBuilder(cross(cur), hunter, "escrow", "Verified upstream escrow conservation.")
+	testing.SetRealm(testing.NewUserRealm(peer2))
+	EndorseBuilder(cross(cur), hunter, "mcp", "Verified autonomous MCP agent loop.")
+
+	uassert.Equal(t, uint64(2), EndorsementCount(hunter))
+	jsonOut := ExportPassportJSON(string(hunter))
+	uassert.True(t, strings.Contains(jsonOut, `"settled_count":2`), jsonOut)
+	uassert.True(t, strings.Contains(jsonOut, `"earned_ugnot":1600000`), jsonOut)
+	uassert.True(t, strings.Contains(jsonOut, `"endorsement_count":2`), jsonOut)
+	uassert.True(t, strings.Contains(jsonOut, `"is_agent":true`), jsonOut)
+}

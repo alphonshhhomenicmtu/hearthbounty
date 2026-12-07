@@ -8,7 +8,7 @@
  *   - M-2 Unicode U+0130 ('İ') tag neutralization & HTTPS-only proof links
  *   - Interrealm v2 AssertOriginCall & wrong-denom / dust guards
  *   - Exact deadline block claim release + ClaimedCount decrement
- *   - MCP 12-tool catalog & gnoland-1 mainnet write block
+ *   - MCP 15-tool catalog & gnoland-1 mainnet write block
  *   - Live Gno.land Onyx (onyx-1) RPC proofs for hearthcore/v0, hearthbounty/v1, and hearthguild/v0
  */
 
@@ -25,7 +25,7 @@ import {
   validateProofURL,
 } from "./engine.js";
 import { assertWritableChain, executeMcpTool, MCP_TOOLS } from "./mcp.js";
-import { fetchLiveOnyxSnapshot, ONYX_ARTIFACTS } from "./onyx.js";
+import { fetchLiveOnyxSnapshot, ONYX_ARTIFACTS, ONYX_RPC_URL, RpcRetryOptions } from "./onyx.js";
 
 export interface DiagCheckResult {
   id: string;
@@ -85,7 +85,12 @@ function assertThrows(fn: () => void, needle: string, label: string): void {
   }
 }
 
-export async function runDiagnostics(options?: { skipLiveOnyx?: boolean }): Promise<DiagReport> {
+export async function runDiagnostics(options?: {
+  skipLiveOnyx?: boolean;
+  rpcUrl?: string;
+  fetchImpl?: typeof fetch;
+  retryOptions?: RpcRetryOptions;
+}): Promise<DiagReport> {
   const startAll = Date.now();
   const [sponsor, agent, builder, arbiter] = DEMO_ACTORS;
 
@@ -458,7 +463,11 @@ export async function runDiagnostics(options?: { skipLiveOnyx?: boolean }): Prom
         "Live Gno.land Onyx (onyx-1) RPC & Multi-Realm Proof Verification",
         "onyx",
         async () => {
-          const snap = await fetchLiveOnyxSnapshot();
+          const snap = await fetchLiveOnyxSnapshot(
+            options?.rpcUrl ?? ONYX_RPC_URL,
+            options?.fetchImpl ?? fetch,
+            options?.retryOptions,
+          );
           cachedSnap = snap;
           if (!snap.online || !snap.node) {
             throw new Error(`Onyx RPC unreachable: ${snap.error ?? "network error"}`);
@@ -488,7 +497,13 @@ export async function runDiagnostics(options?: { skipLiveOnyx?: boolean }): Prom
         "Live Onyx 1:1 wugnot Escrow Conservation & HearthGuild Passport Gate",
         "onyx",
         async () => {
-          const snap = cachedSnap ?? (await fetchLiveOnyxSnapshot());
+          const snap =
+            cachedSnap ??
+            (await fetchLiveOnyxSnapshot(
+              options?.rpcUrl ?? ONYX_RPC_URL,
+              options?.fetchImpl ?? fetch,
+              options?.retryOptions,
+            ));
           if (!snap.online || !snap.liveV1Stats) {
             throw new Error("Onyx snapshot unavailable for live escrow & passport audit.");
           }

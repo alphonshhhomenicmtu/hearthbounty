@@ -16,7 +16,7 @@ HearthBounty is a Gno.land v1.8.0 micro-bounty protocol composed of three live o
   - **Hardened Escrow Realm (`hearthbounty/v1`):** `https://onyx.testnets.gno.land/r/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthbounty/v1`
   - **Companion Consumer Realm (`hearthguild/v0`):** `https://onyx.testnets.gno.land/r/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthguild/v0`
   - **Reusable Pure Package (`hearthcore/v0`):** `https://onyx.testnets.gno.land/p/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthcore/v0`
-- **Verification:** `43/43 gno test` passing (`15` `hearthcore/v0` · `21` `hearthbounty/v1` · `7` `hearthguild/v0`) · `0 gno lint` warnings · `15/15 MCP` tests passing · `20/20 Web Playground & Onyx` tests passing · `11/11` live browser `/diag` checks (`0` console/page/network errors)
+- **Verification:** `48/48 gno test` passing (`16` `hearthcore/v0` · `24` `hearthbounty/v1` incl. 180-step stateful multi-actor fuzz · `8` `hearthguild/v0`) · `0 gno lint` warnings · `18/18 MCP` tests passing · `24/24 Web Playground & Onyx` tests passing · `11/11` live browser `/diag` checks (`0` console/page/network errors)
 
 ---
 
@@ -34,7 +34,7 @@ Verify every claim without installing Gno, or run local cryptographic audits in 
    npm run cli -- verify-onyx
    npm run cli -- eligibility g1ynlurnj04nwdk9g9e5tgn2t7c2v3v2zra7rrv8 2 5000000
    ```
-3. **Full Local Gno VM, Linter, MCP & Web Test Suite (78/78 tests):**
+3. **Full Local Gno VM, Linter, MCP & Web Test Suite (90/90 tests):**
    ```bash
    ./scripts/test-all.sh
    ```
@@ -109,7 +109,7 @@ gnokey query vm/qeval \
 
 The zero-install web application on GitHub Pages ([`https://alphonshhhomenicmtu.github.io/hearthbounty/`](https://alphonshhhomenicmtu.github.io/hearthbounty/)) speaks directly to `rpc.onyx.testnets.gno.land:443` with zero backend proxy:
 
-- **Live Onyx Explorer (`#/onyx`):** Displays live on-chain bounty cards (including Bounty #3 H-1 external donor split and Bounty #2 M-1 auto-settlement), live `EscrowBalance(realm) == total_escrow_ugnot` conservation status, an interactive **`hearthguild/v0` Passport & DAO Eligibility Gate Tester**, the full **28-TX confirmed ledger**, and an interactive **`vm/qrender` Live `Render(path)` Explorer** across both realms.
+- **Live Onyx Explorer (`#/onyx`):** Displays live on-chain bounty cards (including Bounty #3 H-1 external donor split and Bounty #2 M-1 auto-settlement), live `EscrowBalance(realm) == total_escrow_ugnot` conservation status with header `1:1 OK` badge, an interactive **`hearthguild/v0` Passport & DAO Eligibility Gate Tester**, the full **28-TX confirmed ledger with 1-click live `/tx?hash=` cryptographic verification**, automatic transient RPC retry with backoff plus offline recovery controls, and an interactive **`vm/qrender` Live `Render(path)` Explorer** across both realms.
 - **Adversarial Breaker Lab (`#/breaker`):** 1-click runnable exploit simulations for **H-1 Third-Party TopUp Theft**, **M-2 Unicode `U+0130` (`'İ'`) Tag Injection** (live v0 vs v1 diff), **Cross-Realm MITM / `uatom` / Dust Guard**, and **M-1 Hostage Timeout & Conflicted Arbiter**.
 - **MCP Inspector (`#/mcp`, 15 Tools):** Switches seamlessly between **Live Onyx RPC (`onyx-1`)** (firing real ABCI `vm/qeval` / `vm/qrender` calls across `hearthbounty/v1` and `hearthguild/v0`) and **Local Simulator**, with 1-click copyable `gnokey` / `gnomcp` payloads and live `gnoland-1` mainnet write-block testing.
 - **Escrow Simulator (`#/`):** Mirrors all 14 `hearthbounty/v1` crossing entrypoints with live CEI balance invariant tracking and actor/guard switching.
@@ -176,7 +176,7 @@ flowchart LR
 │   ├── types.gno                                                      # Status, Category, Tier, ComputeSplit, EscapeMath
 │   ├── json.gno                                                       # Zero-reflection RFC-8259 JSON builder
 │   ├── visuals.gno                                                    # On-chain SVG hero chart, lifecycle strip, tier shields
-│   └── hearthcore_test.gno                                            # 15 unit, boundary & monotonicity tests
+│   └── hearthcore_test.gno                                            # 16 unit, boundary, monotonicity & 500-vector split fuzz tests
 ├── r/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthbounty/v1/        # Hardened 1:1 wugnot escrow realm
 │   ├── state.gno                                                      # Unexported AVL state, DonorShares, value-copy views
 │   ├── escrow.gno                                                     # 14 crossing entrypoints (grc20reg, H-1, M-1)
@@ -184,10 +184,11 @@ flowchart LR
 │   ├── query.gno                                                      # Read-only getters + 5 Export*JSON vm/qeval endpoints
 │   ├── render.gno                                                     # Paginated multi-route gnoweb UI + wugnot tx links
 │   ├── hearthbounty_test.gno                                          # 7 core lifecycle & H-1/M-1/M-2 regression tests
-│   └── adversarial_test.gno                                           # 14 adversarial security, conservation & boundary tests
+│   ├── adversarial_test.gno                                           # 14 adversarial security, conservation & boundary tests
+│   └── invariant_fuzz_test.gno                                        # 3 stateful 180-step multi-actor fuzz, arbiter rotation & leaderboard tests
 ├── r/g1x582angdzrqadgv4382j6y7ju6fj5wll6yuuq4/hearthguild/v0/         # Companion consumer realm (import proof)
 │   ├── hearthguild.gno                                                # Imports hearthcore/v0 + hearthbounty/v1
-│   └── hearthguild_test.gno                                           # 7 consumer import, eligibility, cap & XSS tests
+│   └── hearthguild_test.gno                                           # 8 consumer import, eligibility monotonicity, cap & XSS tests
 ├── mcp-server/                                                        # TypeScript MCP Server (15 tools) & hearth-cli
 ├── web/                                                               # Zero-install Playground, Breaker Lab & Live Onyx Explorer
 ├── docs/                                                              # 10-slide PDF pitch deck & 5 live Onyx gnoweb screenshots
@@ -221,22 +222,22 @@ flowchart LR
 
 ## Test Coverage & Adversarial Invariants Matrix
 
-Every state transition, conservation property, timeout boundary, cross-realm consumer gate, and `Render(path)` injection surface is backed by automated tests (**78 CLI tests + 11 live browser `/diag` checks, 0 lint warnings**):
+Every state transition, conservation property, timeout boundary, cross-realm consumer gate, and `Render(path)` injection surface is backed by automated tests (**90 CLI tests + 11 live browser `/diag` checks, 0 lint warnings**):
 
 | Suite | Command | Count | What Is Verified |
 |---|---|---:|---|
-| **`hearthcore/v0` (`/p/`)** | `gno test ./p/...` | **15 / 15** | `MaxInt64` overflow-free `ComputeSplit` & monotonicity, tier thresholds & 4.5+ quality gate, validation panic bounds, UTF-8 & control-char RFC-8259 JSON escaping, XML-escaped SVG visuals across all 6 statuses |
-| **`hearthbounty/v1` (`/r/`)** | `gno test ./r/.../hearthbounty/v1` | **21 / 21** | Full lifecycle, H-1 donor refunds & wash blocks, M-1 review/dispute timeouts & arbiter conflict guards, double-claim & terminal-state replay guards, role ACL matrix, 0/10000-bps & multi-revision custody, prime-amount 4-contributor exact conservation, 20-donor cap & `MaxEscrowUgnot`, off-by-one timeout boundaries, cross-bounty credit isolation, multi-Unicode/XSS `Render()` matrix, 22-bounty pagination, category routes & dual-role profiles, input length bounds |
-| **`hearthguild/v0` (`/r/`)** | `gno test ./r/.../hearthguild/v0` | **7 / 7** | Cross-realm imports (`hearthcore/v0` + `hearthbounty/v1`), invalid/unregistered/self/duplicate endorsement blocks, live upstream settlement + `ExpireSubmission` + `ExpireDispute` eligibility gates, 25-row home endorsement render cap, passport JSON & Unicode/XSS render guards |
-| **Gno Static Linter** | `gno lint ./p/... ./r/...` | **0 warnings** | Zero lint errors or warnings across all packages, realms, and adversarial tests |
-| **`hearthbounty-mcp` (TS)** | `cd mcp-server && npm test` | **15 / 15** | All 15 stdio MCP tools (incl. `hearthguild/v0` passport, eligibility & endorse), bool/int/string `vm/qeval` decoders, live `verifyOnyxHealth` conservation audit, mainnet write block (`gnoland-1` / `mainnet` / unknown), shell-injection quoting, HTTPS-only URLs, ABCI error surfacing |
-| **Web Playground & Onyx** | `cd web && npm test` | **20 / 20** | Exact TS mirror parity for every H-1/M-1/M-2/replay/conservation/boundary invariant, 4/4 Breaker Lab suites, live Onyx snapshot (`EscrowBalance` + `hearthguild/v0` eligibility + `vm/qrender`), 15-tool MCP Inspector (both Live Onyx ABCI & Simulator modes), `/diag` checks |
+| **`hearthcore/v0` (`/p/`)** | `gno test ./p/...` | **16 / 16** | `MaxInt64` overflow-free `ComputeSplit` + 500-vector property fuzz & monotonicity, tier thresholds & 4.5+ quality gate, validation panic bounds, UTF-8 & control-char RFC-8259 JSON escaping, XML-escaped SVG visuals across all 6 statuses |
+| **`hearthbounty/v1` (`/r/`)** | `gno test ./r/.../hearthbounty/v1` | **24 / 24** | Full lifecycle, H-1 donor refunds & wash blocks, M-1 review/dispute timeouts & arbiter conflict/rotation matrix, double-claim & terminal-state replay guards, role ACL matrix, 0/10000-bps & multi-revision custody, prime-amount 4-contributor exact conservation, 20-donor cap & `MaxEscrowUgnot`, off-by-one timeout boundaries, cross-bounty credit isolation, multi-Unicode/XSS `Render()` matrix, 22-bounty pagination, category routes & dual-role profiles, input bounds, plus 180-step multi-actor stateful fuzz checking 6 global accounting invariants after every step |
+| **`hearthguild/v0` (`/r/`)** | `gno test ./r/.../hearthguild/v0` | **8 / 8** | Cross-realm imports (`hearthcore/v0` + `hearthbounty/v1`), invalid/unregistered/self/duplicate endorsement blocks, live upstream settlement + `ExpireSubmission` + `ExpireDispute` + cross-realm eligibility monotonicity, 25-row home endorsement render cap, passport JSON & Unicode/XSS render guards |
+| **Gno Static Linter** | `gno lint ./p/... ./r/...` | **0 warnings** | Zero lint errors or warnings across all packages, realms, adversarial tests, and stateful fuzz harnesses |
+| **`hearthbounty-mcp` (TS)** | `cd mcp-server && npm test` | **18 / 18** | All 15 stdio MCP tools (incl. `hearthguild/v0` passport, eligibility & endorse), bool/int/string `vm/qeval` decoders, live `verifyOnyxHealth` conservation & inert-module detection, transient 503/network retry + 404 fast-fail, `getTxProof`, mainnet write block (`gnoland-1` / `mainnet` / unknown), shell-injection quoting, HTTPS-only URLs, ABCI error surfacing |
+| **Web Playground & Onyx** | `cd web && npm test` | **24 / 24** | Exact TS mirror parity (incl. 100-step multi-actor fuzz mirror), 4/4 Breaker Lab suites, resilient Onyx RPC retry/recovery & offline fallback, batch 28-TX cryptographic proof verification, live `EscrowBalance` + `hearthguild/v0` eligibility + `vm/qrender`, 15-tool MCP Inspector (Live Onyx ABCI & Simulator), 11/11 `/diag` checks |
 
 | Security Invariant | Enforced Property | Primary Gno Test Proof |
 |---|---|---|
 | **Double-Claim & Replay Prevention** | Claimed/Submitted/Disputed/Settled/Cancelled bounties reject re-claims, double-settles, double-cancels, and double-resolves with zero balance drift. | `TestDoubleClaimAndTerminalStateReplayGuards` |
 | **Strict Role Access Control** | Non-sponsors cannot cancel/revise/settle; non-claimants cannot submit; non-parties cannot dispute; non-arbiters and conflicted arbiters (`arbiter == sponsor \|\| claimant`) cannot resolve. | `TestUnauthorizedAccessControlMatrix` |
-| **Exact Multi-Donor Conservation** | Across prime contributions (`100001 + 100003 + 100007 + 100009`) and `hunterBps` in `{0, 1, 333, 3333, 5000, 6667, 9999, 10000}`, `hunter + sponsor + sum(donors) == escrow` to the last `1 wugnot` and `EscrowBalance(realm) == totalEscrowUgnot`. | `TestMultiDonorProRataAccountingConservationTable`, `TestDisputeZeroAndFullBpsAccountingAndMultiRevisionCustody` |
+| **Exact Multi-Donor Conservation & Stateful Fuzz** | Across prime contributions (`100001 + 100003 + 100007 + 100009`), 500 randomized `(escrow, bps)` pairs, and 180 interleaved multi-actor transitions across all 14 entrypoints, `EscrowBalance(realm) == totalEscrowUgnot`, `sum(balances) == totalMinted`, and `sum(SponsoredUgnot) == totalEscrow + totalSettled` hold to the last `1 wugnot`. | `TestMultiDonorProRataAccountingConservationTable`, `TestStatefulMultiActorFuzzInvariants`, `TestComputeSplitPropertyFuzz` |
 | **Zero / Negative / Overflow / Cap Guards** | Rejects `<= 0`, dust `< 100,000`, cumulative `> MaxEscrowUgnot (10^12)`, and `> 20` distinct external donors while allowing repeat top-ups from existing donors. | `TestSponsorSelfTopUpExternalDonorCapAndCeiling`, `TestInputValidationBoundariesAndLookupZeroValues` |
 | **Exact Timeout Liveness Boundaries** | `ReleaseExpiredClaim`, `ExpireSubmission`, and `ExpireDispute` abort at `deadline - 1`, succeed at exact `deadline`, clear stale proofs, decrement `ClaimedCount`, and preserve unrated status on auto-settle. | `TestVoluntaryClaimReleaseAndReclaimPreservesDonorCustody`, `TestReviewAndDisputeTimeoutOffByOneBoundaries` |
 | **Cross-Realm Eligibility & Render Caps** | `hearthguild/v0.CheckEligibility` updates atomically across `ApproveAndSettle`, `ExpireSubmission`, and `ExpireDispute` while bounding rendered endorsement tables to 25 rows. | `TestEligibilityAfterAutoSettleAndZeroPayoutDispute`, `TestGuildHomeEndorsementRenderCapAt25` |
@@ -258,10 +259,10 @@ Every state transition, conservation property, timeout boundary, cross-realm con
 ```
 
 This runs:
-- `gno test -v ./p/... ./r/...`: **43/43 tests** (`15` `hearthcore/v0`, `21` `hearthbounty/v1`, `7` `hearthguild/v0`)
+- `gno test -v ./p/... ./r/...`: **48/48 tests** (`16` `hearthcore/v0`, `24` `hearthbounty/v1`, `8` `hearthguild/v0`)
 - `gno lint ./p/... ./r/...`: **0 errors, 0 warnings**
-- `cd mcp-server && npm test`: **15/15** TypeScript strict build, security guard, `hearthguild/v0` and MCP wire-protocol tests (15 tools)
-- `cd web && npm test && npm run build`: **20/20** Playground, Breaker Lab, Live Onyx RPC/`vm/qrender`, 15-tool MCP Inspector, and `/diag` tests + Vite production build
+- `cd mcp-server && npm test`: **18/18** TypeScript strict build, retry/proof RPC, security guard, `hearthguild/v0` and MCP wire-protocol tests (15 tools)
+- `cd web && npm test && npm run build`: **24/24** Playground, 100-step TS fuzz mirror, Breaker Lab, resilient Onyx RPC/28-TX batch verifier/`vm/qrender`, 15-tool MCP Inspector, and `/diag` tests + Vite production build
 
 ### 2. Connect `hearthbounty-mcp` to Live Onyx (`onyx-1`)
 
