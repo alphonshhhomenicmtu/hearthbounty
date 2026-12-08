@@ -20,7 +20,7 @@ import {
   validateRating,
 } from "../src/engine.js";
 import { runDiagnostics } from "../src/diag.js";
-import { assertWritableChain, executeMcpTool, executeMcpToolLiveOnyx, MCP_TOOLS } from "../src/mcp.js";
+import { assertWritableChain, executeMcpTool, executeMcpToolLiveOnyx, formatKeyArg, MCP_TOOLS } from "../src/mcp.js";
 import {
   decodeQEvalBool,
   decodeQEvalInt,
@@ -32,6 +32,8 @@ import {
   queryLiveEscrowBalance,
   queryLiveGuildPassport,
   queryLiveRender,
+  queryOnyxAbci,
+  validateTxHashHex,
   verifyAllSeededTxsOnOnyx,
   verifySingleTxOnOnyx,
 } from "../src/onyx.js";
@@ -1162,4 +1164,154 @@ test("runDiagnostics completes all 11/11 checks cleanly when Onyx RPC recovers a
   assert.equal(rep.total, 11);
   assert.equal(rep.passed, 11);
   assert.equal(rep.failed, 0);
+});
+
+test("Web MCP guards neutralize hostile keyName, validate deadlineBlocks, and reject NaN/non-positive IDs", async () => {
+  const realm = createSeededRealm();
+  assert.equal(formatKeyArg("agent-key"), "agent-key");
+  assert.equal(formatKeyArg("alice; rm -rf /"), `'alice; rm -rf /'`);
+
+  const badDeadline = await executeMcpTool(
+    realm,
+    "hearth_prepare_post_bounty",
+    {
+      title: "Deadline Guard Check",
+      spec: "Ensure invalid deadlineBlocks is rejected in browser MCP.",
+      category: "audit",
+      rewardUgnot: 500_000,
+      deadlineBlocks: 5,
+    },
+    "onyx-1",
+  );
+  assert.equal(badDeadline.ok, false);
+  assert.match(badDeadline.error ?? "", /deadlineBlocks/);
+
+  const hostileTx = await executeMcpTool(
+    realm,
+    "hearth_prepare_claim",
+    { id: 5, agentNote: "Claiming safely", keyName: "evil$(whoami)" },
+    "onyx-1",
+  );
+  assert.equal(hostileTx.ok, true);
+  assert.match(
+    (hostileTx.response as { transaction: { gnokeyCommand: string } }).transaction.gnokeyCommand,
+    /'evil\$\(whoami\)'$/,
+  );
+
+  let rpcCalled = false;
+  const guardFetch = (async () => {
+    rpcCalled = true;
+    return new Response("should not be called", { status: 500 });
+  }) as typeof fetch;
+
+  const badLiveId = await executeMcpToolLiveOnyx(
+    "hearth_prepare_claim",
+    { id: "not-a-number", agentNote: "Bad id" },
+    "onyx-1",
+    "https://mock.onyx",
+    guardFetch,
+  );
+  assert.equal(badLiveId.ok, false);
+  assert.match(badLiveId.error ?? "", /positive integer/);
+  assert.equal(rpcCalled, false);
+});
+
+test("Onyx verifier rejects non-zero tx_result.code, empty hashes, and malformed base64 ABCI payloads", async () => {
+  assert.equal(validateTxHashHex("b".repeat(64)), `0x${"B".repeat(64)}`);
+  assert.throws(() => validateTxHashHex("0xshort"), /Invalid TX hash/);
+
+  const empty = await verifySingleTxOnOnyx("   ", 100, "https://mock.onyx");
+  assert.equal(empty.verified, false);
+  assert.match(empty.error ?? "", /Empty TX hash/);
+
+  const nonZeroFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        result: {
+          hash: "0x" + "C".repeat(64),
+          height: "1493900",
+          tx_result: { code: 3, log: "unauthorized caller", GasUsed: "900000" },
+        },
+      }),
+    )) as typeof fetch;
+  const failedCode = await verifySingleTxOnOnyx("0x" + "C".repeat(64), 1_493_900, "https://mock.onyx", nonZeroFetch, {
+    retries: 0,
+  });
+  assert.equal(failedCode.verified, false);
+  assert.match(failedCode.error ?? "", /unauthorized caller/);
+
+  const badB64Fetch = (async () =>
+    new Response(
+      JSON.stringify({ result: { response: { ResponseBase: { Data: "!!!not-valid-base64!!!" } } } }),
+    )) as typeof fetch;
+  await assert.rejects(
+    () => queryOnyxAbci("vm/qrender", "gno.land/r/test:", "https://mock.onyx", badB64Fetch, { retries: 0 }),
+    /Malformed base64 ABCI payload/,
+  );
+});
+
+test("fetchLiveOnyxSnapshot fails over cleanly to secondary RPC endpoint on primary outage", async () => {
+  const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+  const failoverFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith("https://primary.down")) {
+      throw new TypeError("Failed to fetch (CORS / network error)");
+    }
+    if (url.includes("/status")) {
+      return new Response(
+        JSON.stringify({
+          result: {
+            node_info: { network: "onyx-1", moniker: "backup-mirror" },
+            sync_info: { latest_block_height: "1678700", latest_block_time: "2026-12-08T00:00:00Z", catching_up: false },
+          },
+        }),
+      );
+    }
+    if (url.includes("/tx?hash=")) {
+      const match = ONYX_ARTIFACTS.find((a) => url.includes(encodeURIComponent(a.txHashHex)));
+      return new Response(
+        JSON.stringify({
+          result: {
+            hash: match?.txHashHex ?? "0x0",
+            height: String(match?.expectedBlockHeight ?? 1),
+            tx_result: { code: 0, GasUsed: String(match?.expectedGasUsed ?? 1), ResponseBase: {} },
+          },
+        }),
+      );
+    }
+    const parsed = new URL(url);
+    const decoded = Buffer.from((parsed.searchParams.get("data") ?? "").replace(/^0x/, ""), "hex").toString("utf8");
+    if (url.includes("qpkgmeta_json")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(JSON.stringify({ path: decoded, status: "live" })) } } } }));
+    }
+    if (decoded.includes("ExportStatsJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ total_bounties: 5, total_escrow_ugnot: 9_000_000 }))} string)`) } } } }));
+    }
+    if (decoded.includes("ExportBountiesJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ count: 5, bounties: [] }))} string)`) } } } }));
+    }
+    if (decoded.includes("EscrowBalance")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(9000000 int64)") } } } }));
+    }
+    if (decoded.includes("ExportPassportJSON")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64(`(${JSON.stringify(JSON.stringify({ found: true, tier: "Journeyman", endorsement_count: 2 }))} string)`) } } } }));
+    }
+    if (decoded.includes("CheckEligibility")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("(true bool)") } } } }));
+    }
+    if (url.includes("qrender")) {
+      return new Response(JSON.stringify({ result: { response: { ResponseBase: { Data: b64("# HearthGuild") } } } }));
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const snap = await fetchLiveOnyxSnapshot("https://primary.down", failoverFetch, {
+    retries: 0,
+    retryDelayMs: 0,
+    fallbackRpcUrls: ["https://backup.onyx.local"],
+  });
+  assert.equal(snap.online, true);
+  assert.equal(snap.endpointUsed, "https://backup.onyx.local");
+  assert.equal(snap.node?.moniker, "backup-mirror");
+  assert.equal(snap.recoveredAfterRetry, true);
 });

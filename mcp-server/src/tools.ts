@@ -179,6 +179,24 @@ export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
+export function formatKeyArg(keyName: string): string {
+  const trimmed = keyName.trim();
+  if (!trimmed || trimmed === "<your-key>") {
+    return "<your-key>";
+  }
+  if (/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  return shellQuote(trimmed);
+}
+
+function clampNonNegInt(value: number | undefined, fallback: number, max?: number): number {
+  const raw = value === undefined ? fallback : value;
+  const safe = Number.isFinite(raw) ? Math.floor(raw) : fallback;
+  const nonNeg = Math.max(0, safe);
+  return max !== undefined ? Math.min(max, nonNeg) : nonNeg;
+}
+
 export function formatUgnotAsGnot(ugnot: number): string {
   const whole = Math.floor(ugnot / 1_000_000);
   const frac = Math.abs(ugnot % 1_000_000)
@@ -215,7 +233,7 @@ export function buildPreparedTx(
     `-chainid ${shellQuote(cfg.chainId)}`,
     `-remote ${shellQuote(cfg.rpcUrl)}`,
     "-broadcast",
-    keyPlaceholder,
+    formatKeyArg(keyPlaceholder),
   );
 
   const profile = cfg.chainId === "dev" ? "local" : "testnet";
@@ -275,8 +293,8 @@ export class HearthToolbox {
   }) {
     const status = params.status?.trim().toLowerCase() ?? "";
     const category = params.category?.trim().toLowerCase() ?? "";
-    const minReward = Math.max(0, Math.floor(params.minRewardUgnot ?? 0));
-    const limit = Math.min(100, Math.max(1, Math.floor(params.limit ?? 25)));
+    const minReward = clampNonNegInt(params.minRewardUgnot, 0);
+    const limit = Math.max(1, clampNonNegInt(params.limit, 25, 100));
 
     const expr = `ExportBountiesJSON(${quoteGnoExprString(status)}, ${quoteGnoExprString(category)}, ${minReward}, ${limit})`;
     return this.rpc.queryEvalJSON<{
@@ -294,7 +312,7 @@ export class HearthToolbox {
   }
 
   async getLeaderboard(limit = 20) {
-    const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
+    const safeLimit = Math.max(1, clampNonNegInt(limit, 20, 100));
     return this.rpc.queryEvalJSON<{
       count: number;
       leaderboard: ProfileItem[];
@@ -387,6 +405,10 @@ export class HearthToolbox {
   }
 
   async prepareClaim(params: { id: number; agentNote: string; keyName?: string }) {
+    const agentNote = params.agentNote.trim();
+    if (agentNote.length > 600) {
+      throw new Error("agentNote must be at most 600 characters.");
+    }
     const bounty = await this.getBounty(params.id);
     if (!bounty.found) {
       throw new Error(`Bounty #${params.id} was not found on-chain.`);
@@ -406,7 +428,7 @@ export class HearthToolbox {
       transaction: buildPreparedTx(
         this.config,
         "ClaimBounty",
-        [String(params.id), params.agentNote.trim()],
+        [String(params.id), agentNote],
         undefined,
         `bounty/${params.id}`,
         params.keyName ?? "<your-key>",
@@ -431,12 +453,12 @@ export class HearthToolbox {
       : params.proofContent
         ? computeProofDigest(params.proofContent)
         : "";
-    if (digest.length < 8) {
-      throw new Error("Provide either proofDigest (>=8 chars) or proofContent to auto-hash via SHA-256.");
+    if (digest.length < 8 || digest.length > 128 || /\s/.test(digest)) {
+      throw new Error("Provide either proofDigest (8-128 chars, no whitespace) or proofContent to auto-hash via SHA-256.");
     }
     const summary = params.summary.trim();
-    if (summary.length < 6) {
-      throw new Error("summary must be at least 6 characters.");
+    if (summary.length < 6 || summary.length > 600) {
+      throw new Error("summary must be at least 6 characters (max 600).");
     }
 
     const bounty = await this.getBounty(params.id);
@@ -571,8 +593,8 @@ export class HearthToolbox {
     if (!addr) {
       throw new Error("Address is required.");
     }
-    const minSettled = Math.max(0, Math.floor(params.minSettled ?? 1));
-    const minEarnedUgnot = Math.max(0, Math.floor(params.minEarnedUgnot ?? 0));
+    const minSettled = clampNonNegInt(params.minSettled, 1);
+    const minEarnedUgnot = clampNonNegInt(params.minEarnedUgnot, 0);
     const [eligible, passport] = await Promise.all([
       this.rpc.queryEvalBool(
         this.guildPath(),

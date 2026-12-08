@@ -324,6 +324,7 @@ export interface RpcRetryOptions {
   timeoutMs?: number;
   retries?: number;
   retryDelayMs?: number;
+  fallbackRpcUrls?: string[];
 }
 
 export interface SeededTxBatchReport {
@@ -338,6 +339,7 @@ export interface OnyxSnapshot {
   fetchedAt: string;
   latencyMs: number;
   online: boolean;
+  endpointUsed?: string;
   retryCount?: number;
   recoveredAfterRetry?: boolean;
   error?: string;
@@ -367,7 +369,19 @@ class NonRetryableHttpError extends Error {
 }
 
 function isRetryableHttpStatus(status: number): boolean {
-  return status === 429 || status >= 500;
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+const TX_HASH_HEX_RE = /^(?:0x)?[0-9a-fA-F]{64}$/;
+
+export function validateTxHashHex(raw: string): string {
+  const trimmed = raw.trim();
+  if (!TX_HASH_HEX_RE.test(trimmed)) {
+    throw new Error(`Invalid TX hash "${trimmed.slice(0, 80)}": expected 64 hex characters (optional 0x prefix).`);
+  }
+  return trimmed.startsWith("0x") || trimmed.startsWith("0X")
+    ? `0x${trimmed.slice(2).toUpperCase()}`
+    : `0x${trimmed.toUpperCase()}`;
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -384,12 +398,60 @@ function utf8ToHex(str: string): string {
 
 function base64ToUtf8(b64: string): string {
   if (!b64) return "";
-  if (typeof atob === "function") {
-    const bin = atob(b64);
-    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
-    return new TextDecoder().decode(bytes);
+  try {
+    if (typeof atob === "function") {
+      const bin = atob(b64);
+      const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+      return new TextDecoder().decode(bytes);
+    }
+    return Buffer.from(b64, "base64").toString("utf8");
+  } catch {
+    throw new Error("Malformed base64 ABCI payload");
   }
-  return Buffer.from(b64, "base64").toString("utf8");
+}
+
+function normalizeBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+function buildCandidateUrls(primaryUrl: string, fallbackRpcUrls?: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [primaryUrl, ...(fallbackRpcUrls ?? [])]) {
+    const clean = normalizeBaseUrl(raw);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+async function fetchJsonWithFailover<T>(
+  rpcUrl: string,
+  pathAndQuery: string,
+  timeoutMs = 8_000,
+  fetchImpl: typeof fetch = fetch,
+  retryOpts?: RpcRetryOptions & { onRetry?: () => void; onEndpoint?: (url: string) => void },
+): Promise<T> {
+  const endpoints = buildCandidateUrls(rpcUrl, retryOpts?.fallbackRpcUrls);
+  let lastErr: unknown;
+  for (let i = 0; i < endpoints.length; i += 1) {
+    const ep = endpoints[i];
+    try {
+      const result = await fetchJsonWithTimeout<T>(`${ep}${pathAndQuery}`, timeoutMs, fetchImpl, retryOpts);
+      retryOpts?.onEndpoint?.(ep);
+      return result;
+    } catch (err) {
+      lastErr = err;
+      if (i + 1 < endpoints.length) {
+        retryOpts?.onRetry?.();
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
 async function fetchJsonWithTimeout<T>(
@@ -440,7 +502,7 @@ export async function queryOnyxAbci(
     path: `"${path}"`,
     data: `0x${utf8ToHex(data)}`,
   });
-  const res = await fetchJsonWithTimeout<{
+  const res = await fetchJsonWithFailover<{
     result?: {
       response?: {
         ResponseBase?: { Error?: unknown; Data?: string | null; Log?: string };
@@ -450,7 +512,7 @@ export async function queryOnyxAbci(
       };
     };
     error?: { message?: string; data?: string };
-  }>(`${rpcUrl}/abci_query?${qs.toString()}`, 8_000, fetchImpl, retryOpts);
+  }>(rpcUrl, `/abci_query?${qs.toString()}`, 8_000, fetchImpl, retryOpts);
 
   if (res.error) {
     throw new Error(res.error.message ?? res.error.data ?? "ABCI error");
@@ -531,13 +593,19 @@ export async function verifySingleTxOnOnyx(
   retryOpts?: RpcRetryOptions & { onRetry?: () => void },
 ): Promise<LiveTxProof> {
   const started = Date.now();
+  const trimmed = txHashHex.trim();
+  if (!trimmed) {
+    return { verified: false, latencyMs: 0, error: "Empty TX hash" };
+  }
   try {
-    const res = await fetchJsonWithTimeout<{
+    const res = await fetchJsonWithFailover<{
       result?: {
         hash?: string;
         height?: string;
         tx_result?: {
-          ResponseBase?: { Error?: unknown };
+          code?: number;
+          log?: string;
+          ResponseBase?: { Error?: unknown; Log?: string };
           GasWanted?: string;
           GasUsed?: string;
           gas_wanted?: string;
@@ -545,7 +613,7 @@ export async function verifySingleTxOnOnyx(
         };
       };
       error?: { message?: string; data?: string };
-    }>(`${rpcUrl}/tx?hash=${encodeURIComponent(txHashHex)}`, 8_000, fetchImpl, retryOpts);
+    }>(rpcUrl, `/tx?hash=${encodeURIComponent(trimmed)}`, 8_000, fetchImpl, retryOpts);
 
     if (res.error || !res.result) {
       return {
@@ -555,7 +623,8 @@ export async function verifySingleTxOnOnyx(
       };
     }
     const txr = res.result.tx_result;
-    const txErr = txr?.ResponseBase?.Error;
+    const txCodeErr = typeof txr?.code === "number" && txr.code !== 0;
+    const txErr = txr?.ResponseBase?.Error ?? (txCodeErr ? txr?.log || `tx_result.code=${txr?.code}` : undefined);
     const height = Number(res.result.height ?? 0);
     const blockMatches = expectedBlockHeight !== undefined ? height === expectedBlockHeight : true;
     return {
@@ -563,7 +632,7 @@ export async function verifySingleTxOnOnyx(
       height,
       gasUsed: Number(txr?.GasUsed ?? txr?.gas_used ?? 0),
       gasWanted: Number(txr?.GasWanted ?? txr?.gas_wanted ?? 0),
-      hash: res.result.hash ?? txHashHex,
+      hash: res.result.hash ?? trimmed,
       blockMatches,
       latencyMs: Date.now() - started,
       ...(txErr
@@ -711,16 +780,20 @@ export async function fetchLiveOnyxSnapshot(
   const emptyMetas = {} as Record<DeploymentArtifactSpec["id"], LivePkgMeta>;
   const emptyTxs = {} as Record<DeploymentArtifactSpec["id"], LiveTxProof>;
   let retryCount = 0;
+  let endpointUsed = normalizeBaseUrl(rpcUrl);
   const trackedRetry = {
     ...retryOpts,
     onRetry: () => {
       retryCount += 1;
     },
+    onEndpoint: (ep: string) => {
+      endpointUsed = ep;
+    },
   };
 
   try {
     const [statusRes, metaList, txList] = await Promise.all([
-      fetchJsonWithTimeout<{
+      fetchJsonWithFailover<{
         result?: {
           node_info?: { network?: string; moniker?: string };
           sync_info?: {
@@ -729,7 +802,7 @@ export async function fetchLiveOnyxSnapshot(
             catching_up?: boolean;
           };
         };
-      }>(`${rpcUrl}/status`, 8_000, fetchImpl, trackedRetry),
+      }>(rpcUrl, "/status", 8_000, fetchImpl, trackedRetry),
       Promise.all(ONYX_ARTIFACTS.map((a) => queryPkgMeta(a.pkgPath, rpcUrl, fetchImpl, trackedRetry))),
       Promise.all(ONYX_ARTIFACTS.map((a) => queryTxProof(a.txHashHex, rpcUrl, fetchImpl, trackedRetry))),
     ]);
@@ -793,6 +866,7 @@ export async function fetchLiveOnyxSnapshot(
       fetchedAt: new Date().toISOString(),
       latencyMs: Date.now() - start,
       online: true,
+      endpointUsed,
       retryCount,
       recoveredAfterRetry: retryCount > 0,
       node: {

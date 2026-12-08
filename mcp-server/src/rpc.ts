@@ -41,7 +41,22 @@ class NonRetryableHttpError extends Error {
 }
 
 function isRetryableHttpStatus(status: number): boolean {
-  return status === 429 || status >= 500;
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+const TX_HASH_HEX_RE = /^(?:0x)?[0-9a-fA-F]{64}$/;
+
+/**
+ * Validates and normalizes a 32-byte Tendermint/TM2 transaction hash (0x + 64 hex chars).
+ */
+export function validateTxHash(raw: string): string {
+  const trimmed = raw.trim();
+  if (!TX_HASH_HEX_RE.test(trimmed)) {
+    throw new Error(`Invalid TX hash "${trimmed.slice(0, 80)}": expected 64 hex characters (optional 0x prefix).`);
+  }
+  return trimmed.startsWith("0x") || trimmed.startsWith("0X")
+    ? `0x${trimmed.slice(2).toUpperCase()}`
+    : `0x${trimmed.toUpperCase()}`;
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -250,13 +265,19 @@ export class GnoRpcClient {
   }
 
   async getTxProof(txHashHex: string): Promise<TxProofResult> {
+    const trimmed = txHashHex.trim();
+    if (!trimmed) {
+      return { verified: false, error: "Empty TX hash" };
+    }
     try {
       const res = await this.fetchJson<{
         result?: {
           hash?: string;
           height?: string;
           tx_result?: {
-            ResponseBase?: { Error?: unknown };
+            code?: number;
+            log?: string;
+            ResponseBase?: { Error?: unknown; Log?: string };
             GasWanted?: string;
             GasUsed?: string;
             gas_wanted?: string;
@@ -264,7 +285,7 @@ export class GnoRpcClient {
           };
         };
         error?: { message?: string; data?: string };
-      }>(`${this.rpcUrl}/tx?hash=${encodeURIComponent(txHashHex.trim())}`);
+      }>(`${this.rpcUrl}/tx?hash=${encodeURIComponent(trimmed)}`);
 
       if (res.error || !res.result) {
         return {
@@ -273,13 +294,14 @@ export class GnoRpcClient {
         };
       }
       const txr = res.result.tx_result;
-      const txErr = txr?.ResponseBase?.Error;
+      const txCodeErr = typeof txr?.code === "number" && txr.code !== 0;
+      const txErr = txr?.ResponseBase?.Error ?? (txCodeErr ? txr?.log || `tx_result.code=${txr?.code}` : undefined);
       return {
         verified: !txErr,
         height: Number(res.result.height ?? 0),
         gasUsed: Number(txr?.GasUsed ?? txr?.gas_used ?? 0),
         gasWanted: Number(txr?.GasWanted ?? txr?.gas_wanted ?? 0),
-        hash: res.result.hash ?? txHashHex,
+        hash: res.result.hash ?? trimmed,
         ...(txErr ? { error: typeof txErr === "string" ? txErr : JSON.stringify(txErr) } : {}),
       };
     } catch (err) {

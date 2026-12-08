@@ -9,15 +9,18 @@ import {
   GnoRpcClient,
   normalizeRpcUrl,
   quoteGnoExprString,
+  validateTxHash,
 } from "../src/rpc.js";
 import { createHearthMcpServer } from "../src/server.js";
 import {
   assertWritableChain,
+  buildPreparedTx,
   computeProofDigest,
   DEFAULT_CORE_PKG_PATH,
   DEFAULT_GUILD_REALM_PATH,
   DEFAULT_V1_REALM_ADDRESS,
   ESCROW_TOKEN_KEY,
+  formatKeyArg,
   formatUgnotAsGnot,
   HearthConfig,
   HearthToolbox,
@@ -896,4 +899,96 @@ test("verifyOnyxHealth flags inert or absent modules as unverified even when esc
   assert.equal(report.escrowAudit.escrowInvariantOk, true);
   assert.equal(report.modules.hearthguildV0.status, "inert");
   assert.equal(report.verified, false);
+});
+
+test("formatKeyArg and buildPreparedTx neutralize shell injection payloads in keyName", () => {
+  assert.equal(formatKeyArg("<your-key>"), "<your-key>");
+  assert.equal(formatKeyArg("agent-key_01.test"), "agent-key_01.test");
+  assert.equal(formatKeyArg("   "), "<your-key>");
+
+  const hostileKey = "alice; rm -rf /; $(whoami)";
+  const prepared = buildPreparedTx(SAMPLE_CONFIG, "ClaimBounty", ["1", "note"], undefined, "bounty/1", hostileKey);
+  assert.ok(prepared.gnokeyCommand.endsWith(shellQuote(hostileKey)));
+});
+
+test("GnoRpcClient.getTxProof checks non-zero tx_result.code, empty hashes, validateTxHash, and HTTP 408/425 retries", async () => {
+  assert.equal(
+    validateTxHash("a".repeat(64)),
+    `0x${"A".repeat(64)}`,
+  );
+  assert.throws(() => validateTxHash("0x1234"), /Invalid TX hash/);
+
+  let attempts = 0;
+  const fetchMock = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("RETRY408")) {
+      attempts += 1;
+      if (attempts === 1) return new Response("timeout", { status: 408 });
+      if (attempts === 2) return new Response("too early", { status: 425 });
+      return new Response(
+        JSON.stringify({
+          result: { hash: "0xRETRY408", height: "1678600", tx_result: { code: 0, GasUsed: "2100000" } },
+        }),
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        result: {
+          hash: "0xNONZERO",
+          height: "1678601",
+          tx_result: { code: 5, log: "insufficient funds", GasUsed: "500000" },
+        },
+      }),
+    );
+  }) as typeof fetch;
+
+  const rpc = new GnoRpcClient({ rpcUrl: "https://mock.onyx.local", retries: 2, retryDelayMs: 0, fetchImpl: fetchMock });
+
+  const emptyRes = await rpc.getTxProof("   ");
+  assert.equal(emptyRes.verified, false);
+  assert.match(emptyRes.error ?? "", /Empty TX hash/);
+
+  const recovered = await rpc.getTxProof("0xRETRY408");
+  assert.equal(recovered.verified, true);
+  assert.equal(attempts, 3);
+
+  const nonZero = await rpc.getTxProof("0xNONZERO");
+  assert.equal(nonZero.verified, false);
+  assert.match(nonZero.error ?? "", /insufficient funds/);
+});
+
+test("HearthToolbox safely clamps NaN query params and enforces digest/summary/agentNote bounds", async () => {
+  const seenExprs: string[] = [];
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const parsed = new URL(String(input));
+    const decoded = Buffer.from((parsed.searchParams.get("data") ?? "").replace(/^0x/, ""), "hex").toString("utf8");
+    seenExprs.push(decoded);
+    if (decoded.includes("ExportLeaderboardJSON")) {
+      return new Response(JSON.stringify(encodeQEvalString(JSON.stringify({ count: 0, leaderboard: [] }))));
+    }
+    return new Response(JSON.stringify(encodeQEvalString(JSON.stringify({ chain_height: 1, count: 0, bounties: [] }))));
+  }) as typeof fetch;
+
+  const tools = new HearthToolbox(new GnoRpcClient({ rpcUrl: SAMPLE_CONFIG.rpcUrl, fetchImpl: mockFetch }), SAMPLE_CONFIG);
+  await tools.listBounties({ minRewardUgnot: Number.NaN, limit: Number.NaN });
+  await tools.getLeaderboard(Number.NaN);
+
+  assert.ok(seenExprs.some((e) => e.includes(`ExportBountiesJSON("", "", 0, 25)`)));
+  assert.ok(seenExprs.some((e) => e.includes(`ExportLeaderboardJSON(20)`)));
+  assert.ok(seenExprs.every((e) => !e.includes("NaN")));
+
+  await assert.rejects(
+    () => tools.prepareClaim({ id: 1, agentNote: "x".repeat(601) }),
+    /at most 600/,
+  );
+  await assert.rejects(
+    () =>
+      tools.prepareSubmitProof({
+        id: 2,
+        proofURL: "https://github.com/org/repo/pull/1",
+        proofDigest: "sha256:bad whitespace",
+        summary: "Valid summary text.",
+      }),
+    /no whitespace/,
+  );
 });

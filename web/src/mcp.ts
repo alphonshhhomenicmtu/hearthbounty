@@ -212,6 +212,32 @@ function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
+export function formatKeyArg(keyName: string): string {
+  const trimmed = keyName.trim();
+  if (!trimmed || trimmed === "<your-key>") {
+    return "<your-key>";
+  }
+  if (/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  return shellQuote(trimmed);
+}
+
+function clampNonNegInt(raw: unknown, fallback: number, max?: number): number {
+  const n = Number(raw ?? fallback);
+  const safe = Number.isFinite(n) ? Math.floor(n) : fallback;
+  const nonNeg = Math.max(0, safe);
+  return max !== undefined ? Math.min(max, nonNeg) : nonNeg;
+}
+
+function requirePositiveBountyId(raw: unknown): number {
+  const id = Number(raw ?? 0);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new Error("Bounty ID must be a positive integer.");
+  }
+  return id;
+}
+
 export function buildPreparedTx(
   chainId: string,
   func: string,
@@ -238,7 +264,7 @@ export function buildPreparedTx(
     `-chainid ${shellQuote(chainId)}`,
     `-remote ${shellQuote(rpcUrl)}`,
     "-broadcast",
-    keyName,
+    formatKeyArg(keyName),
   );
   const profile = chainId === "dev" ? "local" : "testnet";
   const pathPart = targetPkg.replace(/^[^/]+/, "");
@@ -304,22 +330,19 @@ export async function executeMcpTool(
         const raw = realm.exportBountiesJSON(
           String(args.status ?? ""),
           String(args.category ?? ""),
-          Number(args.minRewardUgnot ?? 0),
-          Number(args.limit ?? 25),
+          clampNonNegInt(args.minRewardUgnot, 0),
+          Math.max(1, clampNonNegInt(args.limit, 25, 100)),
         );
         response = JSON.parse(raw);
         break;
       }
       case "hearth_get_bounty": {
-        const id = Number(args.id ?? 0);
-        if (!Number.isInteger(id) || id <= 0) {
-          throw new Error("Bounty ID must be a positive integer.");
-        }
+        const id = requirePositiveBountyId(args.id);
         response = JSON.parse(realm.exportBountyJSON(id));
         break;
       }
       case "hearth_leaderboard": {
-        response = JSON.parse(realm.exportLeaderboardJSON(Number(args.limit ?? 20)));
+        response = JSON.parse(realm.exportLeaderboardJSON(Math.max(1, clampNonNegInt(args.limit, 20, 100))));
         break;
       }
       case "hearth_get_profile": {
@@ -368,8 +391,8 @@ export async function executeMcpTool(
       case "hearth_check_eligibility": {
         const addr = String(args.address ?? "").trim();
         if (!addr) throw new Error("Address is required.");
-        const minSettled = Math.max(0, Math.floor(Number(args.minSettled ?? 1)));
-        const minEarnedUgnot = Math.max(0, Math.floor(Number(args.minEarnedUgnot ?? 0)));
+        const minSettled = clampNonNegInt(args.minSettled, 1);
+        const minEarnedUgnot = clampNonNegInt(args.minEarnedUgnot, 0);
         const p = realm.profiles.get(addr);
         const view = p ? realm.toProfileView(p) : null;
         const eligible = Boolean(view && view.settledCount >= minSettled && view.earnedUgnot >= minEarnedUgnot);
@@ -406,6 +429,9 @@ export async function executeMcpTool(
         if (!Number.isInteger(rewardUgnot) || rewardUgnot < MIN_REWARD_UGNOT || rewardUgnot > MAX_ESCROW_UGNOT) {
           throw new Error(`rewardUgnot must be an integer between ${MIN_REWARD_UGNOT} (0.10 GNOT) and ${MAX_ESCROW_UGNOT}.`);
         }
+        if (!Number.isInteger(deadlineBlocks) || deadlineBlocks < 10 || deadlineBlocks > 2_000_000) {
+          throw new Error("deadlineBlocks must be an integer between 10 and 2,000,000.");
+        }
         const keyName = String(args.keyName ?? "<your-key>");
         response = {
           rewardFormatted: formatGNOT(rewardUgnot),
@@ -435,7 +461,9 @@ export async function executeMcpTool(
         break;
       }
       case "hearth_prepare_claim": {
-        const id = Number(args.id ?? 0);
+        const id = requirePositiveBountyId(args.id);
+        const agentNote = String(args.agentNote ?? "").trim();
+        if (agentNote.length > 600) throw new Error("agentNote must be at most 600 characters.");
         const bounty = realm.bounties.get(id);
         if (!bounty) throw new Error(`Bounty #${id} was not found in simulator state.`);
         if (bounty.status !== "open") {
@@ -452,7 +480,7 @@ export async function executeMcpTool(
           transaction: buildPreparedTx(
             chainId,
             "ClaimBounty",
-            [String(id), String(args.agentNote ?? "").trim()],
+            [String(id), agentNote],
             undefined,
             `bounty/${id}`,
             String(args.keyName ?? "<your-key>"),
@@ -461,7 +489,7 @@ export async function executeMcpTool(
         break;
       }
       case "hearth_prepare_submit_proof": {
-        const id = Number(args.id ?? 0);
+        const id = requirePositiveBountyId(args.id);
         const url = String(args.proofURL ?? "").trim();
         if (!url.startsWith("https://") || /\s/.test(url) || url.length < 12 || url.length > 300) {
           throw new Error("proofURL must be a valid https:// URL (12-300 chars, no whitespace).");
@@ -473,11 +501,11 @@ export async function executeMcpTool(
           : rawContent
             ? await computeSha256Digest(rawContent)
             : "";
-        if (digest.length < 8) {
-          throw new Error("Provide either proofDigest (>=8 chars) or proofContent to auto-hash via SHA-256.");
+        if (digest.length < 8 || digest.length > 128 || /\s/.test(digest)) {
+          throw new Error("Provide either proofDigest (8-128 chars, no whitespace) or proofContent to auto-hash via SHA-256.");
         }
         const summary = String(args.summary ?? "").trim();
-        if (summary.length < 6) throw new Error("summary must be at least 6 characters.");
+        if (summary.length < 6 || summary.length > 600) throw new Error("summary must be 6-600 characters.");
         const bounty = realm.bounties.get(id);
         if (!bounty) throw new Error(`Bounty #${id} was not found in simulator state.`);
         if (bounty.status !== "claimed") {
@@ -679,8 +707,8 @@ export async function executeMcpToolLiveOnyx(
       case "hearth_list_bounties": {
         const st = String(args.status ?? "").trim().toLowerCase();
         const cat = String(args.category ?? "").trim().toLowerCase();
-        const minR = Math.max(0, Math.floor(Number(args.minRewardUgnot ?? 0)));
-        const limit = Math.min(100, Math.max(1, Math.floor(Number(args.limit ?? 25))));
+        const minR = clampNonNegInt(args.minRewardUgnot, 0);
+        const limit = Math.max(1, clampNonNegInt(args.limit, 25, 100));
         response = await queryLiveEvalJSON(
           REALM_PKG_PATH,
           `ExportBountiesJSON(${JSON.stringify(st)}, ${JSON.stringify(cat)}, ${minR}, ${limit})`,
@@ -690,13 +718,12 @@ export async function executeMcpToolLiveOnyx(
         break;
       }
       case "hearth_get_bounty": {
-        const id = Number(args.id ?? 0);
-        if (!Number.isInteger(id) || id <= 0) throw new Error("Bounty ID must be a positive integer.");
+        const id = requirePositiveBountyId(args.id);
         response = await queryLiveEvalJSON(REALM_PKG_PATH, `ExportBountyJSON(${id})`, rpcUrl, fetchImpl);
         break;
       }
       case "hearth_leaderboard": {
-        const limit = Math.min(100, Math.max(1, Math.floor(Number(args.limit ?? 20))));
+        const limit = Math.max(1, clampNonNegInt(args.limit, 20, 100));
         response = await queryLiveEvalJSON(REALM_PKG_PATH, `ExportLeaderboardJSON(${limit})`, rpcUrl, fetchImpl);
         break;
       }
@@ -726,8 +753,8 @@ export async function executeMcpToolLiveOnyx(
       case "hearth_check_eligibility": {
         const addr = String(args.address ?? "").trim();
         if (!addr) throw new Error("Address is required.");
-        const minSettled = Math.max(0, Math.floor(Number(args.minSettled ?? 1)));
-        const minEarnedUgnot = Math.max(0, Math.floor(Number(args.minEarnedUgnot ?? 0)));
+        const minSettled = clampNonNegInt(args.minSettled, 1);
+        const minEarnedUgnot = clampNonNegInt(args.minEarnedUgnot, 0);
         const [eligible, passport] = await Promise.all([
           queryLiveEligibility(addr, minSettled, minEarnedUgnot, rpcUrl, fetchImpl),
           queryLiveGuildPassport(addr, rpcUrl, fetchImpl),
@@ -746,6 +773,9 @@ export async function executeMcpToolLiveOnyx(
         if (!VALID_CATEGORIES.includes(category)) throw new Error(`Invalid category "${category}".`);
         if (!Number.isInteger(rewardUgnot) || rewardUgnot < MIN_REWARD_UGNOT || rewardUgnot > MAX_ESCROW_UGNOT) {
           throw new Error(`rewardUgnot must be an integer between ${MIN_REWARD_UGNOT} (0.10 GNOT) and ${MAX_ESCROW_UGNOT}.`);
+        }
+        if (!Number.isInteger(deadlineBlocks) || deadlineBlocks < 10 || deadlineBlocks > 2_000_000) {
+          throw new Error("deadlineBlocks must be an integer between 10 and 2,000,000.");
         }
         const keyName = String(args.keyName ?? "<your-key>");
         response = {
@@ -768,7 +798,9 @@ export async function executeMcpToolLiveOnyx(
         break;
       }
       case "hearth_prepare_claim": {
-        const id = Number(args.id ?? 0);
+        const id = requirePositiveBountyId(args.id);
+        const agentNote = String(args.agentNote ?? "").trim();
+        if (agentNote.length > 600) throw new Error("agentNote must be at most 600 characters.");
         const b = await queryLiveEvalJSON<{ found?: boolean; id: number; title: string; status: string; escrow_ugnot: number; reward_formatted: string; deadline_blocks: number }>(
           REALM_PKG_PATH,
           `ExportBountyJSON(${id})`,
@@ -779,12 +811,12 @@ export async function executeMcpToolLiveOnyx(
         if (b.status !== "open") throw new Error(`Bounty #${id} on Onyx is "${b.status}", not "open".`);
         response = {
           bounty: { id: b.id, title: b.title, escrow_ugnot: b.escrow_ugnot, reward_formatted: b.reward_formatted, deadline_blocks: b.deadline_blocks },
-          transaction: buildPreparedTx(chainId, "ClaimBounty", [String(id), String(args.agentNote ?? "").trim()], undefined, `bounty/${id}`, String(args.keyName ?? "<your-key>")),
+          transaction: buildPreparedTx(chainId, "ClaimBounty", [String(id), agentNote], undefined, `bounty/${id}`, String(args.keyName ?? "<your-key>")),
         };
         break;
       }
       case "hearth_prepare_submit_proof": {
-        const id = Number(args.id ?? 0);
+        const id = requirePositiveBountyId(args.id);
         const url = String(args.proofURL ?? "").trim();
         if (!url.startsWith("https://") || /\s/.test(url) || url.length < 12 || url.length > 300) {
           throw new Error("proofURL must be a valid https:// URL (12-300 chars, no whitespace).");
@@ -792,9 +824,11 @@ export async function executeMcpToolLiveOnyx(
         const rawDigest = String(args.proofDigest ?? "").trim();
         const rawContent = String(args.proofContent ?? "");
         const digest = rawDigest ? rawDigest : rawContent ? await computeSha256Digest(rawContent) : "";
-        if (digest.length < 8) throw new Error("Provide either proofDigest (>=8 chars) or proofContent to auto-hash via SHA-256.");
+        if (digest.length < 8 || digest.length > 128 || /\s/.test(digest)) {
+          throw new Error("Provide either proofDigest (8-128 chars, no whitespace) or proofContent to auto-hash via SHA-256.");
+        }
         const summary = String(args.summary ?? "").trim();
-        if (summary.length < 6) throw new Error("summary must be at least 6 characters.");
+        if (summary.length < 6 || summary.length > 600) throw new Error("summary must be 6-600 characters.");
         const b = await queryLiveEvalJSON<{ found?: boolean; id: number; status: string; claimant: string }>(
           REALM_PKG_PATH,
           `ExportBountyJSON(${id})`,
@@ -812,7 +846,7 @@ export async function executeMcpToolLiveOnyx(
         break;
       }
       case "hearth_prepare_settle": {
-        const id = Number(args.id ?? 0);
+        const id = requirePositiveBountyId(args.id);
         const rating = Number(args.rating ?? 0);
         if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new Error("rating must be an integer between 1 and 5.");
         const b = await queryLiveEvalJSON<{ found?: boolean; id: number; status: string; sponsor: string; claimant: string; escrow_ugnot: number; proof_url: string; proof_digest: string }>(
@@ -836,7 +870,7 @@ export async function executeMcpToolLiveOnyx(
         break;
       }
       case "hearth_prepare_expire_submission": {
-        const id = Number(args.id ?? 0);
+        const id = requirePositiveBountyId(args.id);
         const b = await queryLiveEvalJSON<{ found?: boolean; id: number; status: string; claimant: string; review_deadline_height: number; escrow_ugnot: number }>(
           REALM_PKG_PATH,
           `ExportBountyJSON(${id})`,
@@ -856,7 +890,7 @@ export async function executeMcpToolLiveOnyx(
         break;
       }
       case "hearth_prepare_expire_dispute": {
-        const id = Number(args.id ?? 0);
+        const id = requirePositiveBountyId(args.id);
         const b = await queryLiveEvalJSON<{ found?: boolean; id: number; status: string; dispute_deadline_height: number; escrow_ugnot: number }>(
           REALM_PKG_PATH,
           `ExportBountyJSON(${id})`,
